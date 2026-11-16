@@ -5,6 +5,7 @@ import { targetLedger, type Ledger } from "../ledger.ts";
 import { TOOL_DESCRIPTIONS } from "../prompts.ts";
 import { entryTokens, textTokens } from "../tokens.ts";
 import { entryRole } from "../view.ts";
+import { BATCH_OUTPUT } from "./schemas.ts";
 import { batchAnswer, done, idParameter, parameters, refused, toId, toItems, type ItemResult } from "./shared.ts";
 
 export const COMPRESS_TOOL = "jcm_compress";
@@ -23,15 +24,17 @@ export function compressTool(config: MemoryConfig) {
         }),
       },
     }),
+    structuredOutputSchema: BATCH_OUTPUT,
     executionMode: "sequential",
     execute: async (args, api, context) => {
       const items = toItems((args as { items?: unknown }).items);
       return api.commit(async (tx) => {
         const { ledger, owner, worker } = await targetLedger(tx, api.conversationId);
         const cut = worker?.cut ?? (await cutFromHistory(tx, owner, config.protectedTokens));
+        const ids = items.map((item) => toId(item.id));
         const results: ItemResult[] = [];
-        for (const item of items) results.push(await compressOne(tx, owner, ledger, cut, toId(item.id), String(item.text ?? "").trim(), config));
-        return batchAnswer(results);
+        for (const [i, item] of items.entries()) results.push(await compressOne(tx, owner, ledger, cut, ids[i]!, String(item.text ?? "").trim(), config));
+        return batchAnswer(ids, results);
       }, context);
     },
   });

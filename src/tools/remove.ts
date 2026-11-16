@@ -4,6 +4,7 @@ import { cutFromHistory, findEntry, ownerOfResult, resultsOfEntry } from "../his
 import { isMemoryKind, targetLedger, type Ledger } from "../ledger.ts";
 import { TOOL_DESCRIPTIONS } from "../prompts.ts";
 import { entryRole, toolCalls } from "../view.ts";
+import { BATCH_OUTPUT } from "./schemas.ts";
 import { batchAnswer, done, idParameter, parameters, refused, toId, toItems, type ItemResult } from "./shared.ts";
 
 export const REMOVE_TOOL = "jcm_remove";
@@ -22,15 +23,17 @@ export function removeTool(config: MemoryConfig) {
         }),
       },
     }),
+    structuredOutputSchema: BATCH_OUTPUT,
     executionMode: "sequential",
     execute: async (args, api, context) => {
       const items = toItems((args as { items?: unknown }).items);
       return api.commit(async (tx) => {
         const { ledger, owner, worker } = await targetLedger(tx, api.conversationId);
         const cut = worker?.cut ?? (await cutFromHistory(tx, owner, config.protectedTokens));
+        const ids = items.map((item) => toId(item.id));
         const results: ItemResult[] = [];
-        for (const item of items) results.push(await removeOne(tx, owner, ledger, cut, toId(item.id), String(item.reason ?? "").trim().slice(0, 300)));
-        return batchAnswer(results);
+        for (const [i, item] of items.entries()) results.push(await removeOne(tx, owner, ledger, cut, ids[i]!, String(item.reason ?? "").trim().slice(0, 300)));
+        return batchAnswer(ids, results);
       }, context);
     },
   });

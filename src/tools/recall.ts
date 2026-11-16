@@ -7,7 +7,11 @@ import { TOOL_DESCRIPTIONS } from "../prompts.ts";
 import { entryHeader, journalText } from "../render.ts";
 import { textTokens } from "../tokens.ts";
 import { assistantMessage, entryRole, toolResultMessage } from "../view.ts";
-import { answer, idParameter, parameters, refuse, toId } from "./shared.ts";
+import { RECALL_OUTPUT } from "./schemas.ts";
+import { failure, idParameter, parameters, result, toId } from "./shared.ts";
+
+/** What a recall found: the text for a model, the entries for scripts, and where a span continues. */
+type Recalled = { text: string; entries: { id: number; text: string }[]; next?: number };
 
 export const RECALL_TOOL = "jcm_recall";
 
@@ -37,21 +41,24 @@ async function renderEntry(tx: Tx, owner: ConversationId, entry: EntryRecord): P
   return undefined;
 }
 
-function describeCovered(ledger: Ledger, entry: JournalEntry): string {
+function describeCovered(ledger: Ledger, entry: JournalEntry): Recalled {
   const covered = entry.covers.map((id) => ledger.journal[String(id)]).filter((item): item is JournalEntry => item !== undefined);
-  return (
-    `Journal entry ${entry.id} (rank ${entry.rank}) was written from these ${covered.length} journal entries of rank ${entry.rank - 1}. Call jcm_recall with one of their ids to go further down.\n\n` +
-    covered.map(journalText).join("\n\n")
-  );
+  const entries = covered.map((item) => ({ id: item.id, text: journalText(item) }));
+  return {
+    text:
+      `Journal entry ${entry.id} (rank ${entry.rank}) was written from these ${covered.length} journal entries of rank ${entry.rank - 1}. Call jcm_recall with one of their ids to go further down.\n\n` +
+      entries.map((item) => item.text).join("\n\n"),
+    entries,
+  };
 }
 
 /** The raw entries of a span, in order, up to one page. `after` continues behind that entry. */
-async function describeSpan(tx: Tx, owner: ConversationId, ledger: Ledger, entry: JournalEntry, after: number | undefined, config: MemoryConfig): Promise<string> {
+async function describeSpan(tx: Tx, owner: ConversationId, ledger: Ledger, entry: JournalEntry, after: number | undefined, config: MemoryConfig): Promise<Recalled> {
   const span = ledger.spans.find((candidate) => candidate.id === entry.id);
-  if (span === undefined) return `The span of journal entry ${entry.id} is not on record.`;
+  if (span === undefined) return { text: `The span of journal entry ${entry.id} is not on record.`, entries: [] };
   const first = after === undefined ? span.first : Math.max(span.first, after + 1);
   const entries = await entriesBetween(tx, owner, first, span.last);
-  const parts: string[] = [];
+  const parts: { id: number; text: string }[] = [];
   let used = 0;
   let lastId: number | undefined;
   let more = false;
@@ -64,14 +71,14 @@ async function describeSpan(tx: Tx, owner: ConversationId, ledger: Ledger, entry
       more = true;
       break;
     }
-    parts.push(text);
+    parts.push({ id: candidate.id, text });
     used += size;
     lastId = candidate.id;
   }
-  if (parts.length === 0) return `Span ${entry.id} has no more entries${after === undefined ? "" : ` after ${after}`}.`;
+  if (parts.length === 0) return { text: `Span ${entry.id} has no more entries${after === undefined ? "" : ` after ${after}`}.`, entries: [] };
   const head = `Original entries of span ${entry.id} (entries ${span.first} to ${span.last})${after === undefined ? "" : `, continuing after ${after}`}:`;
   const tail = more ? `\n\nThe span continues. Call jcm_recall with id ${entry.id} and after ${lastId} for the next page.` : `\n\nEnd of span ${entry.id}.`;
-  return `${head}\n\n${parts.join("\n\n")}${tail}`;
+  return { text: `${head}\n\n${parts.map((part) => part.text).join("\n\n")}${tail}`, entries: parts, ...(more && lastId !== undefined ? { next: lastId } : {}) };
 }
 
 export function recallTool(config: MemoryConfig) {
@@ -85,8 +92,11 @@ export function recallTool(config: MemoryConfig) {
       },
       ["after"],
     ),
+    structuredOutputSchema: RECALL_OUTPUT,
     replay: "safe",
     execute: async (args, api, context) => {
+      const refuse = (error: string) => failure(error, { entries: [] });
+      const answer = ({ text, ...structured }: Recalled) => result(text, structured);
       const id = toId((args as { id: unknown }).id);
       const afterArg = (args as { after?: unknown }).after;
       const after = afterArg === undefined || afterArg === null ? undefined : toId(afterArg);
@@ -105,7 +115,7 @@ export function recallTool(config: MemoryConfig) {
           return refuse(span === undefined ? `Entry ${id} holds nothing to recall.` : `Span ${id} has no journal entry yet, so there is nothing to recall through it.`);
         }
         const text = await renderEntry(tx, owner, entry);
-        return text === undefined ? refuse(`Entry ${id} holds nothing to recall.`) : answer(`Original of entry ${id}:\n\n${text}`);
+        return text === undefined ? refuse(`Entry ${id} holds nothing to recall.`) : answer({ text: `Original of entry ${id}:\n\n${text}`, entries: [{ id, text }] });
       }, context);
     },
   });

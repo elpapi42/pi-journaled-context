@@ -3,7 +3,8 @@ import type { MemoryConfig } from "../config.ts";
 import { foldDue, liveIds, spansWithoutJournal, targetLedger, type Ledger } from "../ledger.ts";
 import { TOOL_DESCRIPTIONS } from "../prompts.ts";
 import { textTokens } from "../tokens.ts";
-import { answer, idParameter, parameters, refuse, toId } from "./shared.ts";
+import { JOURNAL_OUTPUT } from "./schemas.ts";
+import { failure, idParameter, parameters, result, toId } from "./shared.ts";
 
 export const JOURNAL_TOOL = "jcm_journal";
 
@@ -39,8 +40,11 @@ export function journalTool(config: MemoryConfig) {
       id: idParameter("Id of the journal entry to write."),
       text: { type: "string", description: "The journal entry: one paragraph of plain prose." },
     }),
+    structuredOutputSchema: JOURNAL_OUTPUT,
     executionMode: "sequential",
     execute: async (args, api, context) => {
+      const refuse = (error: string) => failure(error, { recorded: false });
+      const recorded = (note: string) => result(note, { recorded: true, note });
       const id = toId((args as { id: unknown }).id);
       const text = String((args as { text: unknown }).text ?? "").trim();
       if (Number.isNaN(id)) return refuse("`id` must be the id of a journal entry to write, as given in the maintenance instructions.");
@@ -57,7 +61,7 @@ export function journalTool(config: MemoryConfig) {
         const span = ledger.spans.find((candidate) => candidate.id === id);
         if (span !== undefined) {
           ledger.journal[String(id)] = { id, anchor: id, rank: 1, text, from: span.from, to: span.to, covers: [], applied: false };
-          return answer(`Recorded journal entry ${id} of rank 1. It becomes visible at the next compaction.${dueNotice(ledger, config)}`);
+          return recorded(`Recorded journal entry ${id} of rank 1. It becomes visible at the next compaction.${dueNotice(ledger, config)}`);
         }
 
         // A higher rank: its place was reserved when the journal entries it covers were collected.
@@ -87,7 +91,7 @@ export function journalTool(config: MemoryConfig) {
           applied: false,
         };
         for (const entry of covered) entry.foldedInto = id;
-        return answer(
+        return recorded(
           `Recorded journal entry ${id} of rank ${slot.rank}, covering ${slot.covers.join(", ")}. It replaces them at the next compaction.${dueNotice(ledger, config)}`,
         );
       }, context);

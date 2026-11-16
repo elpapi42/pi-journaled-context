@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-durable";
 import { targetLedger, type Ledger } from "../ledger.ts";
 import { TOOL_DESCRIPTIONS } from "../prompts.ts";
+import { BATCH_OUTPUT } from "./schemas.ts";
 import { batchAnswer, done, idParameter, parameters, refused, toId, type ItemResult } from "./shared.ts";
 
 export const CANCEL_TOOL = "jcm_cancel";
@@ -12,13 +13,14 @@ export function cancelTool() {
     parameters: parameters({
       ids: { type: "array", description: "Ids of the entries whose pending compression or removal is withdrawn.", items: idParameter("An entry id.") },
     }),
+    structuredOutputSchema: BATCH_OUTPUT,
     executionMode: "sequential",
     execute: async (args, api, context) => {
       const raw = (args as { ids?: unknown }).ids;
       const ids = (Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw]).map(toId);
       return api.commit(async (tx) => {
         const { ledger } = await targetLedger(tx, api.conversationId);
-        return batchAnswer(ids.map((id) => cancelOne(ledger, id)));
+        return batchAnswer(ids, ids.map((id) => cancelOne(ledger, id)));
       }, context);
     },
   });

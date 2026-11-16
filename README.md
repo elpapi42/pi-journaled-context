@@ -101,15 +101,17 @@ Token counts are estimates, as pi-ai estimates them.
 
 ## Tools
 
-| Tool | What it does |
-| --- | --- |
-| `jcm_recall` | Returns what is behind an id. This is the one tool the agent uses in normal work. |
-| `jcm_compress` | Marks tool results to be replaced by a short text |
-| `jcm_remove` | Marks user or assistant messages to leave the context; an assistant message takes its tool calls and their results with it |
-| `jcm_cancel` | Withdraws a pending compression or removal |
-| `jcm_journal` | Writes the text of one journal entry, of any rank |
+| Tool | What it does | What a script gets |
+| --- | --- | --- |
+| `jcm_recall` | Returns what is behind an id. This is the one tool the agent uses in normal work. | `{ entries: [{ id, text }], next? }` |
+| `jcm_compress` | Marks tool results to be replaced by a short text | `{ results: [{ id, done, note }] }` |
+| `jcm_remove` | Marks user or assistant messages to leave the context; an assistant message takes its tool calls and their results with it | `{ results: [{ id, done, note }] }` |
+| `jcm_cancel` | Withdraws a pending compression or removal | `{ results: [{ id, done, note }] }` |
+| `jcm_journal` | Writes the text of one journal entry, of any rank | `{ recorded, note? }` |
 
 The first is for the agent. The other four are the maintenance tools, meant for fork runs. Each one checks what it is asked and refuses with an explanation, for example when a target is inside the protected recent part or when a tool result would be removed alone.
+
+Every tool declares its object as structured output, so a codemode script works with fields; a model that calls a tool directly reads text. A batch tool reports each item: `done` says whether it was accepted, `note` what was done or why it was refused. `jcm_recall` returns a span a page at a time, and `next` is the `after` of the next page. A call refused as a whole keeps its object, with `error` saying why, so the script goes on.
 
 A fork run can call nothing but these tools. Every other tool call is blocked there, so a fork cannot act on the world.
 

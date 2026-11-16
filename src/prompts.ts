@@ -12,7 +12,7 @@ export const TOOL_DESCRIPTIONS = {
   journal:
     "Memory maintenance. Write the text of one journal entry. `id` is the id of the journal entry to write, as given in the maintenance instructions or in an earlier answer of this tool. A journal entry of rank 1 covers one span of the conversation; one of a higher rank covers journal entries of the rank below. `text` is one paragraph of plain prose: a truthful account of what it covers.",
   recall:
-    "Parts of this conversation are kept in a shorter form: a tool result whose header says compressed=\"true\" is a shortened version of the original, and a <journal> block records earlier work that is no longer shown in full. This tool returns what is behind an id. A journal entry of rank 2 or higher returns the journal entries it was written from. A journal entry of rank 1 returns the original entries of its span, in pages; pass `after` with the id the previous page ended on to continue. A compressed tool result, or a number in square brackets inside a journal entry, returns that original entry. A page can be long: in a codemode script, raise the script's output limit in its options line, for example // @options: {\"max_output_tokens\": 30000}.",
+    "Parts of this conversation are kept in a shorter form: a tool result whose header says compressed=\"true\" is a shortened version of the original, and a <journal> block records earlier work that is no longer shown in full. This tool returns what is behind an id, as `entries`, each with its `id` and `text`. A journal entry of rank 2 or higher returns the journal entries it was written from. A journal entry of rank 1 returns the original entries of its span, in pages; when `next` is there, pass it as `after` to continue. A compressed tool result, or a number in square brackets inside a journal entry, returns that original entry. A page can be long: in a codemode script, raise the script's output limit in its options line, for example // @options: {\"max_output_tokens\": 30000}.",
 } as const;
 
 const INTRODUCTION =
@@ -151,9 +151,10 @@ export function forkInstruction(ledger: Ledger, config: MemoryConfig, cut: numbe
 function toolReference(config: MemoryConfig): string[] {
   const how = config.codemodeOnly
     ? [
-        "The memory tools are not listed anywhere else. Call them from a codemode script as `await tools.<name>(arguments)`. Each one returns a text that says what it did or why it refused an item. Print what every call returns with console.log so you can read it, for example:",
-        "console.log(await tools.jcm_journal({ id: 4830, text: \"...\" }));",
+        "The memory tools are not listed anywhere else. Call them from a codemode script as `await tools.<name>(arguments)`. Each one returns an object that says what it did or why it refused an item. Print what every call returns with text() so you can read it, for example:",
+        "text(await tools.jcm_journal({ id: 4830, text: \"...\" }));",
         "You can make several calls in one script.",
+        "jcm_journal returns { recorded, note?, error? }: the note says what was recorded and which journal entry is due next. jcm_compress, jcm_remove and jcm_cancel return { results: [{ id, done, note }] }, one per item: `done` says whether it was accepted, `note` what was done or why it was refused. jcm_recall returns { entries: [{ id, text }], next? }: with `next`, call it again with `after` set to `next` for the next page. When a call is refused as a whole, `error` says why.",
       ]
     : ["The memory tools are ordinary tools. Each one answers with a text that says what it did or why it refused an item."];
   return [
