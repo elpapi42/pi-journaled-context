@@ -1,5 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { CompactionTask, GenerationTask, hook, runEndTask, ToolTask, type ContextView, type EntryRecord, type HookApi } from "@earendil-works/pi-durable";
+import { CompactionTask, GenerationTask, hook, hookTask, ToolTask, type ContextView, type EntryRecord, type HookApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { LedgerDoc, type Ledger } from "./ledger.ts";
 import { withHeaders } from "./render.ts";
@@ -42,7 +42,7 @@ export function memoryHooks(tasks: ReturnType<typeof memoryTasks>) {
       // The end of a run is where spans close, fork runs start and compactions apply. A worker fork runs none of it.
       afterRun: async (_run, api, context) => {
         if ((await ledgerOf(api, context))?.worker !== undefined) return undefined;
-        return { tasks: [runEndTask(tasks.Tick, {})] };
+        return { tasks: [hookTask(tasks.Tick, {})] };
       },
     }),
     // Pi Durable's own compaction would replace the old part with one summary. Ours applies prepared edits instead.

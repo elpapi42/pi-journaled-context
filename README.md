@@ -124,14 +124,14 @@ The extension adds nothing to the system prompt. The agent learns about recall f
 
 ## Limits of this version
 
-- **Spans close and compactions apply only at the end of a run,** or after silence. A very long run is one span until it ends. Pi Durable has an unreleased hook that runs after every tool round; the trigger will move there.
+- **Spans close and compactions apply only at the end of a run,** or after silence. A very long run is one span until it ends. Since 1.6.0 Pi Durable has a hook that runs after every tool round and can start tasks; the trigger will move there.
 - **At the hard limit the only measure is to apply what is pending.** If the context is still over the model's window, a `jcm.notice` entry says so and the provider may reject the next request.
 - **Forks do not always read the parent's cache on OpenAI.** A fork gets a new provider session identity, and in tests most forks paid full price for their first request there. On Anthropic every fork read the cache.
 - **The header hook uses a method that is not in Pi Durable's documented hook interface** to map messages to entries. It falls back to the documented entry reads.
 - **The whole history stays in Pi Durable's active range,** because the head of the context never moves. Very long conversations will need more work here.
 - **The fork of each fork run stays in storage** as a conversation owned by the task that made it.
 - **A reset starts from nothing, also for the memory.** After `reset()` the journal entries from before it are not shown, which is what a reset means. The ledger is not cleared, though, so old journal entries still count toward their rank.
-- Tested with Pi Durable 1.5.2 and Headless Pi, on `gpt-6-sol`, `gpt-6-luna`, Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2.
+- Needs Pi Durable 1.6.0 or later. On 1.6.0 the tests pass and it runs in Headless Pi. The models it was tried with, on 1.5.2: `gpt-6-sol`, `gpt-6-luna`, Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2.
 
 ## Development
 
