@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ctx, scriptedModel, setup } from "./helpers.ts";
 
 test("enabled for a conversation that already has history, it starts counting at what the model still sees", async () => {
-  const t = await setup({ spanTokens: 100_000, protectedTokens: 200, compactionTokens: 100_000 }, scriptedModel(() => []));
+  const t = await setup({ spanTokens: 100_000, compaction: { keepRecentTokens: 200 } }, scriptedModel(() => []));
   try {
     // Three lookups without the extension, then a reset: the model no longer sees them.
     await t.disable();

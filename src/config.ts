@@ -1,15 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
+import type { CompactionSettings } from "@earendil-works/pi-durable";
 
 /** Every tunable of the memory system. Token counts are estimates, as pi-ai estimates them. */
 export type MemoryConfig = {
-  /** Most recent context that is never a candidate for compression or removal. */
-  protectedTokens: number;
+  /**
+   * Pi Durable's own compaction settings, with Pi Durable's meaning. The extension writes them to every conversation
+   * that selects it, unchanged, and computes nothing from them. It applies its edits where they make Pi Durable
+   * start a compaction (above the model's window minus `reserveTokens`, or `backgroundTokens` earlier when that is
+   * set), and it never compresses or removes the recent `keepRecentTokens`. Left out, nothing is written and the
+   * settings of the harness apply.
+   */
+  compaction?: CompactionSettings;
   /** New activity that closes a span and starts a fork run. */
   spanTokens: number;
-  /** New activity since the last compaction that triggers the next one. */
-  compactionTokens: number;
-  /** Room kept free below the model's context window. */
-  reserveTokens: number;
   /** Ceiling of one journal entry, at any rank. */
   journalEntryTokens: number;
   /** Ceiling of one compressed tool result. */
@@ -36,10 +39,7 @@ export type MemoryConfig = {
 };
 
 export const DEFAULT_CONFIG: MemoryConfig = {
-  protectedTokens: 20_000,
   spanTokens: 20_000,
-  compactionTokens: 80_000,
-  reserveTokens: 16_384,
   journalEntryTokens: 300,
   compressedTextTokens: 300,
   compressedTextRatio: 0.5,
@@ -52,11 +52,48 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   codemodeOnly: false,
 };
 
-/** `overrides` over the defaults. A value of the wrong type, or a number that is not positive and finite, is ignored. */
+const POLICY_NUMBERS = ["reserveTokens", "keepRecentTokens", "backgroundTokens"] as const;
+
+/** One level of compaction settings: the fields Pi Durable knows, each only when it has a value Pi Durable accepts. */
+function policyFields(value: unknown): Omit<CompactionSettings, "modelOverrides"> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const given = value as Record<string, unknown>;
+  const fields: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number; backgroundTokens?: number } = {};
+  if (typeof given.enabled === "boolean") fields.enabled = given.enabled;
+  for (const key of POLICY_NUMBERS) {
+    const number = given[key];
+    if (typeof number === "number" && Number.isSafeInteger(number) && number >= 0) fields[key] = number;
+  }
+  return fields;
+}
+
+/**
+ * The `compaction` block as Pi Durable takes it. A field of the wrong type, or a token count that is not an integer
+ * 0 or more, is left out, as is a model override that is not an object. `undefined` when the block is not an object.
+ */
+export function resolveCompaction(value: unknown): CompactionSettings | undefined {
+  const general = policyFields(value);
+  if (general === undefined) return undefined;
+  const overrides = (value as { modelOverrides?: unknown }).modelOverrides;
+  if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)) return general;
+  const modelOverrides: Record<string, Omit<CompactionSettings, "modelOverrides">> = {};
+  for (const [model, override] of Object.entries(overrides as Record<string, unknown>)) {
+    const fields = policyFields(override);
+    if (fields !== undefined) modelOverrides[model] = fields;
+  }
+  return { ...general, modelOverrides };
+}
+
+/**
+ * `overrides` over the defaults. A value of the wrong type, or a number that is not positive and finite, is ignored.
+ * `compaction` is Pi Durable's block and is taken as `resolveCompaction()` reads it.
+ */
 export function resolveConfig(overrides: Partial<Record<keyof MemoryConfig, unknown>> = {}): MemoryConfig {
   const config: MemoryConfig = { ...DEFAULT_CONFIG };
+  const compaction = resolveCompaction(overrides.compaction);
+  if (compaction !== undefined) config.compaction = compaction;
   const numbers = config as unknown as Record<string, number | boolean>;
-  for (const key of Object.keys(DEFAULT_CONFIG) as (keyof MemoryConfig)[]) {
+  for (const key of Object.keys(DEFAULT_CONFIG) as Exclude<keyof MemoryConfig, "compaction">[]) {
     const value = overrides[key];
     if (typeof DEFAULT_CONFIG[key] === "boolean") {
       if (typeof value === "boolean") numbers[key] = value;

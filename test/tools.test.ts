@@ -4,7 +4,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { headerIds, setup, textOf, type Responder } from "./helpers.ts";
 
-const SMALL = { spanTokens: 100_000, protectedTokens: 300, compactionTokens: 100_000, compressedTextTokens: 60 };
+const SMALL = { spanTokens: 100_000, compaction: { keepRecentTokens: 300 }, compressedTextTokens: 60 };
 
 /**
  * A model that calls the lookup tool like the scripted one, and that makes exactly the memory calls a test asks for

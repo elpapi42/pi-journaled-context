@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { headerIds, scriptedModel, setup, textOf, type ForkScript } from "./helpers.ts";
+import { forks, headerIds, lineAt, scriptedModel, setup, textOf, type ForkScript } from "./helpers.ts";
 
-const SMALL = { spanTokens: 600, protectedTokens: 300, compactionTokens: 1200, compressedTextTokens: 60, journalEntryTokens: 120 };
+/** Pi Durable's line: above two lookups (about 1,900 tokens as the test model counts) and below three (2,300). */
+const LINE = 2100;
+
+const SMALL = { spanTokens: 600, compaction: lineAt(LINE, 300), compressedTextTokens: 60, journalEntryTokens: 120 };
 
 /** A fork that journals every span it is asked for, compresses the oldest raw result and removes the oldest user message. */
 const diligentFork: ForkScript = (messages, instruction) => {
@@ -34,7 +37,7 @@ test("a span closes, a fork run decides, and our compaction applies everything p
     assert.equal(ledger.journal[String(span.id)]?.applied, false, "the fork wrote the journal entry, and it is pending");
     assert.equal(Object.values(ledger.compressions).filter((item) => !item.applied).length, 1);
     assert.equal(Object.values(ledger.removals).filter((item) => !item.applied).length, 1);
-    assert.ok((await t.context()).every((line) => !line.includes("<journal")), "nothing changes in the context before the compaction");
+    assert.ok((await t.context()).every((line) => !line.includes("<journal")), "nothing changes in the context below Pi Durable's line");
 
     await t.say("lookup gamma");
     await t.settle();
@@ -47,7 +50,6 @@ test("a span closes, a fork run decides, and our compaction applies everything p
     assert.ok(context.some((line) => line.includes("lookup returned forty numbered facts")), "the compressed text replaced the result");
     assert.ok(!context.some((line) => line === "user: lookup alpha"), "the removed user message is gone");
     assert.ok(context.some((line) => line === "user: lookup beta"), "what was not removed is still there, word for word");
-    assert.equal(ledger.sinceCompaction < SMALL.compactionTokens, true, "the counter started again");
 
     // What the provider is sent: the compressed result says so in its header, and the journal entry has no header.
     await t.say("thanks");
@@ -66,8 +68,11 @@ test("a worker fork cannot call tools other than the memory tools", async () => 
     await t.say("lookup alpha");
     await t.say("lookup beta");
     await t.settle();
-    const blocked = t.requests.flat().filter((message) => message.role === "toolResult" && textOf(message).includes("memory maintenance run"));
-    assert.equal(blocked.length, 1, "the call was blocked with an explanation");
+    // A fork run that wrote no journal entry is started again at the end of the run, so there may be two by now.
+    const runs = (await forks(t)).length;
+    assert.ok(runs >= 1);
+    const blocked = new Set(t.requests.flat().filter((message) => message.role === "toolResult" && textOf(message).includes("memory maintenance run")));
+    assert.equal(blocked.size, runs, "in every fork run the call was blocked with an explanation");
     assert.equal((await t.ledger()).run.active, false, "the run ended");
   } finally {
     await t.close();

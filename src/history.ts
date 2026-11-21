@@ -1,5 +1,7 @@
-import type { ConversationId, EntryRecord, Tx } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, type EntryRecord, type Tx } from "@earendil-works/pi-durable";
+import type { MemoryConfig } from "./config.ts";
 import { asEntryId, type Ledger } from "./ledger.ts";
+import { compactionPolicy } from "./pi.ts";
 import { entryTokens } from "./tokens.ts";
 import { toolCalls, toolResultMessage } from "./view.ts";
 
@@ -75,10 +77,20 @@ export async function recordRemovalResults(tx: Tx, owner: ConversationId, ledger
 }
 
 /**
+ * The recent part of a conversation that is never compressed or removed: Pi Durable's `keepRecentTokens` for the
+ * conversation's model, from the extension's `compaction` block or else from what the conversation has stored. A
+ * tool cannot read the settings of the harness, so Pi Durable's defaults stand in for them.
+ */
+export async function keepRecentOf(tx: Tx, owner: ConversationId, config: MemoryConfig): Promise<number> {
+  const agent = await tx.doc(AgentDoc, owner);
+  return compactionPolicy(undefined, agent.model ?? { provider: "", modelId: "" }, config.compaction ?? agent.compaction).keepRecentTokens;
+}
+
+/**
  * The cut point from raw history, for a conversation that uses the memory tools itself. It counts the original size
  * of each entry, which is what the recent part holds.
  */
-export async function cutFromHistory(tx: Tx, owner: ConversationId, protectedTokens: number): Promise<number> {
+export async function cutFromHistory(tx: Tx, owner: ConversationId, keepRecentTokens: number): Promise<number> {
   let kept = 0;
   let oldest = 0;
   let cursor;
@@ -87,7 +99,7 @@ export async function cutFromHistory(tx: Tx, owner: ConversationId, protectedTok
     for (const entry of page.items) {
       oldest = entry.id;
       kept += entryTokens(entry);
-      if (kept >= protectedTokens) return entry.id;
+      if (kept >= keepRecentTokens) return entry.id;
     }
     cursor = page.next;
   } while (cursor !== undefined);

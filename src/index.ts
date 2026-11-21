@@ -13,7 +13,8 @@ export const EXTENSION_NAME = "pi-journaled-context";
 
 /**
  * Journaled Context Memory: short-term memory for Pi Durable. Fork runs decide in the background what to compress, what to remove and what to
- * write in the journal; a compaction of our own applies those decisions as context edits, without calling a model.
+ * write in the journal; a compaction of our own applies those decisions as context edits, without calling a model. It applies them where
+ * Pi Durable's compaction settings make Pi Durable start a compaction, and declines the summary Pi Durable would write.
  *
  * The extension adds nothing to the system prompt. The agent learns about recall from that tool's description, and
  * only a fork run is told about the other tools, in its instruction.
@@ -25,7 +26,7 @@ export function createMemoryExtension(overrides: Partial<MemoryConfig> = {}) {
     name: EXTENSION_NAME,
     tools: memoryTools(config),
     tasks: [tasks.Tick, tasks.SilenceTimer, tasks.ForkRun],
-    hooks: memoryHooks(tasks),
+    hooks: memoryHooks(tasks, config),
   });
 }
 

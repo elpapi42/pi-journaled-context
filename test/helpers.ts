@@ -1,12 +1,22 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, type Conversation, type EntryRecord } from "@earendil-works/pi-durable";
+import { CompactionTask, createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, type Conversation, type EntryRecord } from "@earendil-works/pi-durable";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createMemoryExtension, LedgerDoc, type Ledger, type MemoryConfig } from "../src/index.ts";
+import { estimateContext } from "../src/pi.ts";
 
 export const ctx = BACKGROUND_CONTEXT;
+
+/** The context window of the test model, as pi-ai's faux provider declares it. */
+export const WINDOW = 128_000;
+
+/**
+ * Pi Durable compaction settings that put its line at `line` tokens for the test model and keep `keepRecentTokens`
+ * as they are: `reserveTokens` is counted down from the window, and the early background start is off.
+ */
+export const lineAt = (line: number, keepRecentTokens: number) => ({ reserveTokens: WINDOW - line, keepRecentTokens, backgroundTokens: 0 });
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Plain text of one provider-facing message. */
@@ -36,7 +46,8 @@ export const headerIds = (messages: readonly Message[], role: Message["role"]) =
   messages.filter((message) => message.role === role).map((message) => Number(/<entry id="(\d+)"/.exec(textOf(message))?.[1])).filter((id) => !Number.isNaN(id));
 
 /**
- * The model of the tests. A user message "lookup <topic>" makes it call the lookup tool and then answer, and
+ * The model of the tests. A user message "lookup <topic>" makes it call the lookup tool and then answer,
+ * "chain <topic> <topic> ..." makes it look the topics up one after the other in one run, a tool round each, and
  * "call <tool> <json>" makes it call that tool; any other message gets a short answer. In a maintenance run it makes the calls `fork` returns, then says done. A tool answer
  * that says a journal entry of a higher rank is now due makes it write that one.
  */
@@ -47,6 +58,14 @@ export function scriptedModel(fork: ForkScript): Responder {
     const lastUser = users[users.length - 1];
     const instruction = lastUser === undefined ? "" : textOf(lastUser);
     const maintenance = instruction.includes(MAINTENANCE);
+    // A chain goes on until every topic has its result. A journal entry may appear after the request meanwhile.
+    const chainAt = maintenance ? -1 : messages.findLastIndex((message) => message.role === "user" && /^(?:<entry [^>]*>\n?)?chain /.test(textOf(message)));
+    if (chainAt >= 0 && !messages.slice(chainAt + 1).some((message) => message.role === "assistant" && !textOf(message).includes("[call"))) {
+      const topics = textOf(messages[chainAt]!).replace(/^<entry [^>]*>\n?/, "").split(/\s+/).slice(1);
+      const results = messages.slice(chainAt + 1).filter((message) => message.role === "toolResult").length;
+      if (results < topics.length) return fauxAssistantMessage(fauxToolCall("lookup", { topic: topics[results]! }), { stopReason: "toolUse" });
+      return fauxAssistantMessage("Every topic of the chain was looked up.");
+    }
     if (last.role === "toolResult") {
       const due = maintenance ? /Journal entry (\d+) of rank \d+ is now due/.exec(textOf(last)) : null;
       if (due !== null) {
@@ -67,6 +86,15 @@ export function scriptedModel(fork: ForkScript): Responder {
   };
 }
 
+/** Every conversation of the harness but the root: the forks, each with the entry it was made at. */
+export async function forks(t: { root: Conversation }) {
+  const all = await t.root.commit(async (tx) => [...(await tx.scanConversations({}, 200)).items], ctx);
+  return all.filter((conversation) => conversation.id !== t.root.id);
+}
+
+/** One call of Pi Durable's `beforeCompact` hook, as an extension selected before the memory extension sees it. */
+export type Firing = { conversationId: number; reason: string; entries: number };
+
 export async function setup(config: Partial<MemoryConfig>, respond: Responder, options: { codemode?: boolean } = {}) {
   const models = createModels();
   const faux = fauxProvider();
@@ -84,6 +112,12 @@ export async function setup(config: Partial<MemoryConfig>, respond: Responder, o
   const registry = createRegistry();
   registry.install(defineExtension({ name: "test-tools", tools: [lookup] }));
   if (options.codemode) registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
+  // An extension that only wants to know about compactions: selected before the memory extension, it decides nothing.
+  const firings: Firing[] = [];
+  registry.install(defineExtension({
+    name: "compaction-observer",
+    hooks: [hook(CompactionTask, { beforeCompact: (compaction, api) => { firings.push({ conversationId: api.conversationId, reason: compaction.reason, entries: compaction.entries.length }); return undefined; } })],
+  }));
   const memory = createMemoryExtension(config);
   registry.install(memory);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, ctx);
@@ -113,5 +147,7 @@ export async function setup(config: Partial<MemoryConfig>, respond: Responder, o
   /** Take the extension out of the conversation, and put it back, as when it is enabled for an existing conversation. */
   const disable = () => root.configure({ extensions: { remove: [memory] } }, ctx);
   const enable = () => root.configure({ extensions: null }, ctx);
-  return { harness, root, say, ledger, entries, context, settle, requests, systems, disable, enable, close: () => harness.close(ctx) };
+  /** The size of the context as Pi Durable counts it before a request. */
+  const size = async () => estimateContext(await root.context(ctx));
+  return { harness, root, say, ledger, entries, context, settle, requests, systems, firings, size, disable, enable, close: () => harness.close(ctx) };
 }

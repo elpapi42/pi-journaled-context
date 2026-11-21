@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { scriptedModel, setup, sleep, textOf, type ForkScript } from "./helpers.ts";
+import { lineAt, scriptedModel, setup, sleep, textOf, type ForkScript } from "./helpers.ts";
 
 /** A fork that only writes the journal entry of each span it is asked for. */
 const journalOnly: ForkScript = (_messages, instruction) =>
@@ -16,14 +16,17 @@ const lastResult = (requests: Message[][]) => {
 };
 
 test("a rank over its limit folds into the next rank, and recall walks back down to the raw entries", async () => {
-  // Every lookup closes a span, a rank holds two journal entries, and every end of run applies what is pending.
-  const t = await setup({ spanTokens: 300, protectedTokens: 200, compactionTokens: 300, rankSize: 2, foldSize: 2, recallPageTokens: 250 }, scriptedModel(journalOnly));
+  // Every lookup closes a span, a rank holds two journal entries, and with the line at zero every tick applies what is pending.
+  const t = await setup({ spanTokens: 300, compaction: lineAt(0, 200), rankSize: 2, foldSize: 2, recallPageTokens: 250 }, scriptedModel(journalOnly));
   try {
-    // The third span pushes rank 1 over its limit, and its fork run writes the fold. The fourth run's end applies it.
+    // The third span pushes rank 1 over its limit, and its fork run writes the fold. A last run applies what the
+    // fourth fork run wrote, whichever tick it finished before.
     for (const topic of ["alpha", "beta", "gamma", "delta"]) {
       await t.say(`lookup ${topic}`);
       await t.settle();
     }
+    await t.say("that is all");
+    await t.settle();
     const ledger = await t.ledger();
     const [first, second, third] = ledger.spans;
     const ranks = Object.values(ledger.journal).map((entry) => `${entry.rank}:${entry.foldedInto === undefined ? "live" : "folded"}`).sort();
@@ -45,9 +48,10 @@ test("a rank over its limit folds into the next rank, and recall walks back down
     assert.equal(ledger.journal[String(slotB!.id)], undefined, "a reserved place stays empty until its rank overflows");
 
     const journals = (await t.context()).filter((line) => line.startsWith("user: <journal"));
-    assert.equal(journals.length, 2, "one journal entry of rank 2 and one of rank 1 are visible");
+    assert.equal(journals.length, 3, "one journal entry of rank 2 and the two of rank 1 it does not cover are visible");
     assert.match(journals[0]!, new RegExp(`^user: <journal id="${folded.id}" from="[^"]+" to="[^"]+" rank="2">`));
     assert.match(journals[1]!, new RegExp(`^user: <journal id="${third!.id}" from="[^"]+" to="[^"]+" rank="1">`));
+    assert.match(journals[2]!, new RegExp(`^user: <journal id="${ledger.spans[3]!.id}" from="[^"]+" to="[^"]+" rank="1">`));
 
     // A reserved journal entry cannot be written before its rank overflows, and the refusal says why.
     await t.say(`call jcm_journal {"id": ${slotB!.id}, "text": "too early"}`);
@@ -58,7 +62,7 @@ test("a rank over its limit folds into the next rank, and recall walks back down
     // What the provider is sent: a journal entry of any rank starts with its own wrapper, not with an entry header.
     await t.say("thanks");
     const sent = t.requests[t.requests.length - 1]!.map(textOf).filter((text) => text.includes("<journal"));
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 3);
     assert.ok(sent.every((text) => text.startsWith("<journal id=")), "no header is put in front of a journal entry");
 
     // Recall on rank 2 returns the journal entries it was written from.
@@ -84,7 +88,7 @@ test("a rank over its limit folds into the next rank, and recall walks back down
 });
 
 test("silence closes the open span, and activity restarts the timer", async () => {
-  const t = await setup({ spanTokens: 100_000, protectedTokens: 200, compactionTokens: 100_000, silenceMs: 300 }, scriptedModel(journalOnly));
+  const t = await setup({ spanTokens: 100_000, compaction: { keepRecentTokens: 200 }, silenceMs: 300 }, scriptedModel(journalOnly));
   try {
     await t.say("lookup alpha");
     await sleep(150);
@@ -103,7 +107,7 @@ test("silence closes the open span, and activity restarts the timer", async () =
 });
 
 test("a fork made by the user gets its own copy of the ledger and runs the memory system for itself", async () => {
-  const t = await setup({ spanTokens: 300, protectedTokens: 200, compactionTokens: 100_000 }, scriptedModel(journalOnly));
+  const t = await setup({ spanTokens: 300, compaction: { keepRecentTokens: 200 } }, scriptedModel(journalOnly));
   try {
     await t.say("lookup alpha");
     await t.settle();

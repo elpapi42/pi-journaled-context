@@ -4,7 +4,7 @@ import { LedgerDoc } from "../src/index.ts";
 import { ctx, scriptedModel, setup, textOf, type ForkScript } from "./helpers.ts";
 
 // The compaction threshold is out of reach, so what a fork run decides stays pending across runs.
-const SMALL = { spanTokens: 600, protectedTokens: 300, compactionTokens: 1_000_000, journalEntryTokens: 120 };
+const SMALL = { spanTokens: 600, compaction: { keepRecentTokens: 300 }, journalEntryTokens: 120 };
 
 /** A fork that journals what it is asked for and, in its first run only, removes its oldest step: one of its own messages with a tool call. */
 const removesOneStep: ForkScript = (messages, instruction) => {

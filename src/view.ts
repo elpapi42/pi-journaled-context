@@ -60,14 +60,14 @@ export function resultsOf(view: ContextView, assistant: EntryRecord): EntryRecor
 
 /**
  * The cut point: the id below which entries may be compressed or removed. Walks back from the newest entry until
- * `protectedTokens` are kept. When the whole context is smaller than that, nothing is old enough and the cut is the
- * first entry.
+ * `keepRecentTokens` are kept (Pi Durable's compaction setting). When the whole context is smaller than that, nothing
+ * is old enough and the cut is the first entry.
  */
-export function cutPoint(view: ContextView, protectedTokens: number): number {
+export function cutPoint(view: ContextView, keepRecentTokens: number): number {
   let kept = 0;
   for (let index = view.entries.length - 1; index >= 0; index--) {
     kept += messagesTokens(view.contributions[index] ?? []);
-    if (kept >= protectedTokens) return view.entries[index]!.id;
+    if (kept >= keepRecentTokens) return view.entries[index]!.id;
   }
   return view.entries[0]?.id ?? 0;
 }

@@ -1,6 +1,6 @@
 import { defineTool, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { MemoryConfig } from "../config.ts";
-import { cutFromHistory, findEntry, ownerOfResult, resultsOfEntry } from "../history.ts";
+import { cutFromHistory, keepRecentOf, findEntry, ownerOfResult, resultsOfEntry } from "../history.ts";
 import { isMemoryKind, targetLedger, type Ledger } from "../ledger.ts";
 import { TOOL_DESCRIPTIONS } from "../prompts.ts";
 import { entryRole, toolCalls } from "../view.ts";
@@ -29,7 +29,7 @@ export function removeTool(config: MemoryConfig) {
       const items = toItems((args as { items?: unknown }).items);
       return api.commit(async (tx) => {
         const { ledger, owner, worker } = await targetLedger(tx, api.conversationId);
-        const cut = worker?.cut ?? (await cutFromHistory(tx, owner, config.protectedTokens));
+        const cut = worker?.cut ?? (await cutFromHistory(tx, owner, await keepRecentOf(tx, owner, config)));
         const ids = items.map((item) => toId(item.id));
         const results: ItemResult[] = [];
         for (const [i, item] of items.entries()) results.push(await removeOne(tx, owner, ledger, cut, ids[i]!, String(item.reason ?? "").trim().slice(0, 300)));

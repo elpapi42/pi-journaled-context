@@ -1,11 +1,13 @@
 import { defineDoc, type ConversationId, type EntryId, type Tx } from "@earendil-works/pi-durable";
 import type { MemoryConfig } from "./config.ts";
 
-/** Entry kinds this extension writes. None of them shows anything to the model by itself. */
+/**
+ * Entry kinds this extension writes. None of them shows anything to the model by itself. Versions before the
+ * compaction settings of Pi Durable were used also wrote `jcm.notice` entries; they are still in older histories.
+ */
 export const SPAN_KIND = "jcm.span";
 export const FOLD_KIND = "jcm.fold";
 export const COMPACTION_KIND = "jcm.compaction";
-export const NOTICE_KIND = "jcm.notice";
 export const isMemoryKind = (kind: string): boolean => kind.startsWith("jcm.");
 
 /** A closed span: a contiguous amount of activity. Its id is the id of its marker entry. */
@@ -71,8 +73,6 @@ export type Ledger = {
   counted: number;
   /** The span that is still open. */
   open: { first?: number; from?: number; to?: number; tokens: number };
-  /** Activity added since the last compaction. */
-  sinceCompaction: number;
   spans: Span[];
   journal: Record<string, JournalEntry>;
   /** Reserved places of journal entries of rank 2 and higher, oldest first. */
@@ -87,8 +87,11 @@ export type Ledger = {
   run: { active: boolean; queued: boolean; startedAt: number };
   /** The silence timer. `last` is the time of the last activity. */
   timer: { armed: boolean; last: number };
-  /** Set while the context is over the hard limit with nothing left to apply, so the notice is written once. */
-  overLimit: boolean;
+  /**
+   * The newest entry at the last moment the conversation stood between two steps: after a tool round, at the end of
+   * a run, or in silence. A fork run forks there, so its copy never ends in a tool call without its results.
+   */
+  boundary?: number;
 };
 
 export const LedgerDoc = defineDoc<Ledger>({
@@ -101,7 +104,6 @@ export const LedgerDoc = defineDoc<Ledger>({
   initial: () => ({
     counted: 0,
     open: { tokens: 0 },
-    sinceCompaction: 0,
     spans: [],
     journal: {},
     slots: [],
@@ -110,7 +112,6 @@ export const LedgerDoc = defineDoc<Ledger>({
     removals: {},
     run: { active: false, queued: false, startedAt: 0 },
     timer: { armed: false, last: 0 },
-    overLimit: false,
   }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64,
 });

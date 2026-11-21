@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { headerIds, scriptedModel, setup, textOf, type ForkScript } from "./helpers.ts";
+import { lineAt, headerIds, scriptedModel, setup, textOf, type ForkScript } from "./helpers.ts";
 
-const SMALL = { spanTokens: 600, protectedTokens: 300, compactionTokens: 1200, compressedTextTokens: 60, recallPageTokens: 80, codemodeOnly: true };
+const SMALL = { spanTokens: 600, compaction: lineAt(1500, 300), compressedTextTokens: 60, recallPageTokens: 80, codemodeOnly: true };
 
 /**
  * A fork that does its work in one codemode script: a request that is refused, then the journal entry and a

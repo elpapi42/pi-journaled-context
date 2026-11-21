@@ -27,13 +27,13 @@ JCM combines three ideas, each from someone else's work:
 
 | Term | Meaning |
 | --- | --- |
-| Span | A fixed amount of new activity. Closing a span starts a fork run. |
+| Span | A fixed amount of new activity. A span closes after a tool round or at the end of a run, and closing it starts a fork run. |
 | Fork run | A forked copy of the conversation that decides what to compress and remove and writes the journal entry of the span. It changes nothing in the context; its decisions are stored as pending. |
 | Rank | The level of a journal entry. A rank 1 journal entry covers one span. When a rank holds too many, its oldest fold into one journal entry of the next rank. The place and id of that coarser journal entry are reserved as soon as the entries it will cover exist, so every journal entry sits in time order with an id in order. |
-| Compaction | Ours, replacing Pi Durable's. At a threshold of new activity it applies everything pending as context edits. It calls no model, so it is immediate. |
+| Compaction | Ours, replacing Pi Durable's. When the context passes the size at which Pi Durable would compact, it applies everything pending as context edits. It calls no model, so it is immediate. |
 | Recall | A tool that returns what is behind an id: the journal entries a higher rank was folded from, the original entries of a span, or the original of a compressed result. |
 
-Between compactions the context only grows by the agent's own activity, so the provider's cache stays valid. A compaction makes the provider process the context again from the oldest thing it changed.
+Between compactions the context only grows by the agent's own activity, so the provider's cache stays valid. A compaction makes the provider process the context again from the oldest thing it changed, and the provider drops the model's thinking after that point. So nothing is applied before Pi Durable's line, also in the middle of a run.
 
 ## What the model sees
 
@@ -66,14 +66,14 @@ A number in square brackets inside a journal entry is the id of an entry that ma
 
 Headless Pi imports the extension at the next start in any case; it does nothing in a conversation that does not select it.
 
-The extension turns off Pi Durable's own compaction for the conversations that select it.
+Pi Durable's automatic compaction stays on in the conversations that select the extension: it is what says when to compact. The extension declines the summary Pi Durable would write and applies its own edits instead. See [When it compacts](#when-it-compacts).
 
 ### With Pi Durable directly
 
 ```ts
 import { createMemoryExtension } from "./src/index.ts";
 
-registry.install(createMemoryExtension({ spanTokens: 20_000 }));
+registry.install(createMemoryExtension({ spanTokens: 20_000, compaction: { reserveTokens: 72_000, backgroundTokens: 0 } }));
 ```
 
 ## Settings
@@ -82,10 +82,8 @@ With Headless Pi, settings are read from `<workspace>/.hpi/pi-journaled-context.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `protectedTokens` | 20000 | The most recent context that is never compressed or removed |
+| `compaction` | none | Pi Durable's own compaction settings, see below |
 | `spanTokens` | 20000 | New activity that closes a span and starts a fork run |
-| `compactionTokens` | 80000 | New activity since the last compaction that triggers the next one |
-| `reserveTokens` | 16384 | Room kept free below the model's context window |
 | `journalEntryTokens` | 300 | Ceiling of one journal entry |
 | `compressedTextTokens` | 300 | Ceiling of one compressed tool result |
 | `compressedTextRatio` | 0.5 | A compressed text may be at most this share of the original |
@@ -98,6 +96,48 @@ With Headless Pi, settings are read from `<workspace>/.hpi/pi-journaled-context.
 | `codemodeOnly` | false | Offer the memory tools only to codemode scripts, and keep the four maintenance tools out of codemode's tool list. Recommended; see below. |
 
 Token counts are estimates, as pi-ai estimates them.
+
+## When it compacts
+
+The extension has no threshold of its own. Pi Durable's compaction settings say when to compact and how much recent context to leave alone, and they mean here what they mean in Pi Durable.
+
+`compaction` is Pi Durable's `settings.compaction` block. The extension stores it in every conversation that selects it, unchanged, the first time it runs there and again when the block changes. It computes nothing from it. Without the block it stores nothing, and the settings of the harness apply.
+
+| Setting | Pi Durable's meaning | What the extension does with it |
+| --- | --- | --- |
+| `enabled` | Automatic compaction on or off | Off: fork runs still prepare, but nothing is applied |
+| `reserveTokens` | Above the model's window minus this, the next request waits for a compaction | That size is the line: above it, everything pending is applied |
+| `keepRecentTokens` | Roughly how much recent context stays as it is | The recent part a fork run may not compress or remove |
+| `backgroundTokens` | This far below the line, a compaction starts early; 0 disables it | When it is set, pending edits are applied from the earlier point. The edits call no model, so 0 is the usual choice |
+| `modelOverrides` | The same fields for one exact `provider/model` | The line is counted down from each model's window, so models with different windows need their own `reserveTokens` |
+
+```json
+{
+  "compaction": {
+    "reserveTokens": 800000,
+    "keepRecentTokens": 20000,
+    "backgroundTokens": 0,
+    "modelOverrides": { "openai/gpt-6-sol": { "reserveTokens": 72000 } }
+  }
+}
+```
+
+This puts the line at 200,000 tokens for a model with a window of 1,000,000 and for `openai/gpt-6-sol`, whose window is 272,000. A model whose window is smaller than the `reserveTokens` that applies to it has its line below zero: Pi Durable then starts a compaction before every request, and the extension applies at every tick. Give such a model an override.
+
+What happens at the line:
+
+1. After a tool round and at the end of a run, the extension counts the context as Pi Durable does. Above the line it applies what is pending.
+2. Before the next request, Pi Durable still counts the size the provider reported for the last one, so it starts a compaction. Its `beforeCompact` hook is asked, and this extension declines.
+3. The request goes out with the edited context. The provider reports the new size, and Pi Durable stays quiet until the line is passed again.
+
+A worker fork has Pi Durable's compaction turned off, so none of this happens in a fork run.
+
+### Other extensions on the compaction hook
+
+An extension that wants to know about compactions hooks Pi Durable's `beforeCompact` and returns nothing. Pi Durable asks the extensions in the order the conversation selects them and stops at the first one that decides, so such an extension must be selected before this one.
+
+- The hook is asked once for each compaction of ours, on the request right after the edits. It is given the entries before Pi Durable's own cut as they are after the edits; the raw history is still there through the hook's `entries()`.
+- It can be asked more often. When a large user message takes the context over the line, it is asked on each request until the next tick has applied the edits, and once more after that. When the context is above the line and nothing is pending, it is asked on every request.
 
 ## Tools
 
@@ -124,10 +164,13 @@ The extension adds nothing to the system prompt. The agent learns about recall f
 
 ## Limits of this version
 
-- **Spans close and compactions apply only at the end of a run,** or after silence. A very long run is one span until it ends. Since 1.6.0 Pi Durable has a hook that runs after every tool round and can start tasks; the trigger will move there.
-- **At the hard limit the only measure is to apply what is pending.** If the context is still over the model's window, a `jcm.notice` entry says so and the provider may reject the next request.
+- **A compaction can come in the middle of a run.** A run that passes the line is edited at its next tool round. The model then loses its own thinking from the edited point on, and the provider processes the context again from there.
+- **Above the line the only measure is to apply what is pending.** When nothing is pending, the context stays above it, and Pi Durable starts and ends a compaction before every request. If the context reaches the model's window, the provider rejects the request, the extension declines the compaction Pi Durable starts for that, and the run fails with the provider's error.
+- **The line does not move.** It is a size, not an amount of new activity. As the journal and the kept messages grow, the context after a compaction comes closer to the line and compactions come closer together.
+- **Pi Durable's rules are copied.** `src/pi.ts` holds copies of how Pi Durable 1.6.0 picks the compaction settings of a conversation and counts its context, because Pi Durable exports only their types. If a later version changes them, the extension applies at another size than the one where Pi Durable compacts.
+- **A manual `compact()` does nothing** in a conversation that selects the extension: it is declined like any other.
 - **Forks do not always read the parent's cache on OpenAI.** A fork gets a new provider session identity, and in tests most forks paid full price for their first request there. On Anthropic every fork read the cache.
-- **The header hook uses a method that is not in Pi Durable's documented hook interface** to map messages to entries. It falls back to the documented entry reads.
+- **Two hooks read what Pi Durable's documented hook interface does not list:** the header hook maps messages to entries with `context()`, and the hook after a tool round reads the compaction settings of the harness from `settings`. Without the first it falls back to the documented entry reads, without the second to Pi Durable's default settings.
 - **The whole history stays in Pi Durable's active range,** because the head of the context never moves. Very long conversations will need more work here.
 - **The fork of each fork run stays in storage** as a conversation owned by the task that made it.
 - **A reset starts from nothing, also for the memory.** After `reset()` the journal entries from before it are not shown, which is what a reset means. The ledger is not cleared, though, so old journal entries still count toward their rank.
@@ -150,7 +193,8 @@ The code is TypeScript that Node runs directly, with no build step.
 | `src/ledger.ts` | The ledger document: spans, journal entries and pending decisions |
 | `src/render.ts` | Headers and journal entries as the model sees them |
 | `src/hooks.ts` | The hooks into Pi Durable's generation, compaction and tool tasks |
-| `src/tasks.ts` | The end-of-run tick, the silence timer and the fork run |
+| `src/tasks.ts` | The tick after a tool round and at the end of a run, the silence timer and the fork run |
+| `src/pi.ts` | Copies of Pi Durable's compaction rules: the settings of a conversation, the size of its context, the line |
 | `src/spans.ts` | Counting activity and closing spans |
 | `src/compaction.ts` | Turning pending decisions into context edits |
 | `src/prompts.ts` | The prompt section, the fork's instruction and the tool descriptions |

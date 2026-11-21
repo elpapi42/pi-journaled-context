@@ -92,7 +92,5 @@ export async function applyCompaction(
   const { edits, summary } = buildEdits(ledger, view);
   if (edits.length === 0) return undefined;
   await tx.appendEntry(owner, { kind: COMPACTION_KIND, data: summary, edits });
-  ledger.sinceCompaction = 0;
-  ledger.overLimit = false;
   return summary;
 }
