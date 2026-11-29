@@ -29,8 +29,24 @@ export type MemoryConfig = {
   recallPageTokens: number;
   /** Turns a fork run may take. */
   forkTurnLimit: number;
-  /** Silence that closes an open span. */
-  silenceMs: number;
+  /**
+   * Above this context size, what is pending is applied once the provider's prompt cache has expired while the
+   * conversation is idle, so the edits cost no cache. 0 turns it off: then edits are applied only at Pi Durable's line.
+   */
+  softLineTokens: number;
+  /** No fork run starts while the context is smaller than this. Spans still close; a later fork run covers them. 0: always. */
+  prepareFromTokens: number;
+  /**
+   * How long the provider keeps the prompt cache after a request, when the model catalog does not say. The catalog's
+   * value (`promptCache`, short or long as the harness's `cacheRetention`) is used when it has one, and an entry of
+   * `cacheLifetimeByModel` for the exact `provider/model` before both.
+   */
+  cacheLifetimeMs: number;
+  cacheLifetimeByModel: Record<string, number>;
+  /** An idle conversation's open span closes, and its fork run starts, this long before the cache would expire. */
+  prepareMarginMs: number;
+  /** The cold apply waits this long after the cache would expire. */
+  coldMarginMs: number;
   /**
    * Offer the memory tools only to codemode scripts, not to the model directly. For setups where every tool is
    * reached through codemode.
@@ -48,7 +64,12 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   foldSize: 10,
   recallPageTokens: 20_000,
   forkTurnLimit: 16,
-  silenceMs: 3 * 60_000,
+  softLineTokens: 0,
+  prepareFromTokens: 0,
+  cacheLifetimeMs: 300_000,
+  cacheLifetimeByModel: {},
+  prepareMarginMs: 30_000,
+  coldMarginMs: 15_000,
   codemodeOnly: false,
 };
 
@@ -95,7 +116,9 @@ export function resolveConfig(overrides: Partial<Record<keyof MemoryConfig, unkn
   const numbers = config as unknown as Record<string, number | boolean>;
   for (const key of Object.keys(DEFAULT_CONFIG) as Exclude<keyof MemoryConfig, "compaction">[]) {
     const value = overrides[key];
-    if (typeof DEFAULT_CONFIG[key] === "boolean") {
+    if (key === "cacheLifetimeByModel") {
+      config.cacheLifetimeByModel = lifetimes(value);
+    } else if (typeof DEFAULT_CONFIG[key] === "boolean") {
       if (typeof value === "boolean") numbers[key] = value;
     } else if (typeof value === "number" && Number.isFinite(value) && value > 0) {
       numbers[key] = value;
@@ -105,6 +128,12 @@ export function resolveConfig(overrides: Partial<Record<keyof MemoryConfig, unkn
   config.foldSize = Math.max(2, Math.min(Math.floor(config.foldSize), Math.floor(config.rankSize)));
   config.compressedTextRatio = Math.min(config.compressedTextRatio, 1);
   return config;
+}
+
+/** The per-model cache lifetimes: each a positive, finite number of milliseconds, the rest left out. */
+function lifetimes(value: unknown): Record<string, number> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, ms]) => typeof ms === "number" && Number.isFinite(ms) && ms > 0)) as Record<string, number>;
 }
 
 /** Read the optional settings file, `<workspace>/.hpi/pi-journaled-context.json`. A missing or unreadable file gives the defaults. */

@@ -88,7 +88,7 @@ test("a rank over its limit folds into the next rank, and recall walks back down
 });
 
 test("silence closes the open span, and activity restarts the timer", async () => {
-  const t = await setup({ spanTokens: 100_000, compaction: { keepRecentTokens: 200 }, silenceMs: 300 }, scriptedModel(journalOnly));
+  const t = await setup({ spanTokens: 100_000, compaction: { keepRecentTokens: 200 }, cacheLifetimeMs: 330, prepareMarginMs: 30 }, scriptedModel(journalOnly));
   try {
     await t.say("lookup alpha");
     await sleep(150);

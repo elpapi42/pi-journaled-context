@@ -85,8 +85,13 @@ export type Ledger = {
   self?: number;
   /** The fork run in progress, when it started, and whether another one is wanted when it ends. */
   run: { active: boolean; queued: boolean; startedAt: number };
-  /** The silence timer. `last` is the time of the last activity. */
+  /** The silence timer. `last` is when the conversation's newest request started, which is when it last used the cache. */
   timer: { armed: boolean; last: number };
+  /**
+   * When the provider's prompt cache of this context was last used: the start of the newest request, or the end of a
+   * fork run, whose requests read the same context. Absent in a ledger written before it existed.
+   */
+  cache?: { touchedAt: number };
   /**
    * The newest entry at the last moment the conversation stood between two steps: after a tool round, at the end of
    * a run, or in silence. A fork run forks there, so its copy never ends in a tool call without its results.

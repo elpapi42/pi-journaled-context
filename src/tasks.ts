@@ -15,16 +15,19 @@ const RUN_STALE_MS = 30 * 60_000;
 /** `at` is the entry the fork is made at. A task created by a version before it existed forks at the newest entry. */
 type ForkRunInput = { at?: number };
 type ForkRunState = { phase: "start" } | { phase: "drive"; fork: number; cut: number; at?: number };
-type TimerState = { phase: "wait" } | { phase: "check"; armedFor: number };
+type TimerState = { phase: "wait" } | { phase: "check"; armedFor: number } | { phase: "cold"; armedFor: number };
 type TickState = { phase: "run" };
 
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 const aborted = { status: "terminal", outcome: { status: "aborted" } } as const;
 
+/** How long a provider keeps a prompt cache, in seconds, as pi-ai's model catalog says. */
+type PromptCache = { readonly short?: number; readonly long?: number };
+
 /** What a task's runtime gives to read Pi Durable's compaction settings as they apply to its conversation. */
 type PolicySource = {
-  readonly settings: { readonly compaction?: CompactionSettings };
-  readonly models: { getModel(provider: string, modelId: string): { contextWindow: number } | undefined };
+  readonly settings: { readonly compaction?: CompactionSettings; readonly stream?: { readonly cacheRetention?: string } };
+  readonly models: { getModel(provider: string, modelId: string): { contextWindow: number; promptCache?: PromptCache } | undefined };
   agent(context: Context): Promise<{ readonly model?: { readonly provider: string; readonly modelId: string }; readonly compaction?: CompactionSettings }>;
 };
 
@@ -36,13 +39,27 @@ export function memoryTasks(config: MemoryConfig) {
    * the caller stores it. `line` is the context size above which Pi Durable starts a compaction, which is where the
    * extension applies its edits; `undefined` when automatic compaction is off or the model's window is not known.
    */
-  async function piSettings(runtime: PolicySource, context: Context): Promise<{ write: boolean; keepRecentTokens: number; line: number | undefined }> {
+  async function piSettings(
+    runtime: PolicySource,
+    context: Context,
+  ): Promise<{ write: boolean; keepRecentTokens: number; line: number | undefined; cacheLifetimeMs: number }> {
     const agent = await runtime.agent(context);
     const block = config.compaction;
     const write = block !== undefined && settingsKey(agent.compaction) !== settingsKey(block);
     const policy = compactionPolicy(runtime.settings.compaction, agent.model ?? { provider: "", modelId: "" }, block ?? agent.compaction);
-    const window = agent.model === undefined ? undefined : runtime.models.getModel(agent.model.provider, agent.model.modelId)?.contextWindow;
-    return { write, keepRecentTokens: policy.keepRecentTokens, line: triggerPoint(policy, window) };
+    const model = agent.model === undefined ? undefined : runtime.models.getModel(agent.model.provider, agent.model.modelId);
+    return { write, keepRecentTokens: policy.keepRecentTokens, line: triggerPoint(policy, model?.contextWindow), cacheLifetimeMs: cacheLifetime(runtime, agent.model, model?.promptCache) };
+  }
+
+  /**
+   * How long the provider keeps this conversation's prompt cache after a request: the setting for the exact model, then
+   * the model catalog (the short or the long lifetime, as the harness's `cacheRetention`), then `cacheLifetimeMs`.
+   */
+  function cacheLifetime(runtime: PolicySource, ref: { provider: string; modelId: string } | undefined, cache: PromptCache | undefined): number {
+    const own = ref === undefined ? undefined : config.cacheLifetimeByModel[`${ref.provider}/${ref.modelId}`];
+    if (own !== undefined) return own;
+    const seconds = runtime.settings.stream?.cacheRetention === "long" ? cache?.long : cache?.short;
+    return typeof seconds === "number" && seconds > 0 ? seconds * 1000 : config.cacheLifetimeMs;
   }
 
   /**
@@ -68,7 +85,7 @@ export function memoryTasks(config: MemoryConfig) {
           if (existing !== undefined) return { status: "running", checkpoint: { phase: "drive", fork: existing.id, cut, ...(at === undefined ? {} : { at }) } };
           const point = at === undefined ? await tx.latestEntryId(conversationId) : asEntryId(at);
           if (point === undefined) {
-            await endRun(tx, conversationId);
+            await endRun(tx, conversationId, runtime.now());
             return completed;
           }
           const fork = await tx.forkConversation(conversationId, point, { ownership: { kind: "task", taskId: task.id } });
@@ -101,7 +118,7 @@ export function memoryTasks(config: MemoryConfig) {
           runtime.report?.({ kind: "task_error", error });
         }
         await runtime.commit(async (tx) => {
-          await endRun(tx, conversationId);
+          await endRun(tx, conversationId, runtime.now());
           return completed;
         }, context);
       },
@@ -122,11 +139,18 @@ export function memoryTasks(config: MemoryConfig) {
    * ledger as it was at the commit of the entry it is made at. So a fork made right after a fork run does not get that
    * run's decisions. That is accepted: the fork's own fork runs decide them again.
    */
-  async function endRun(tx: Tx, conversationId: ConversationId): Promise<void> {
+  async function endRun(tx: Tx, conversationId: ConversationId, now: number): Promise<void> {
     const ledger = await tx.doc(LedgerDoc, conversationId);
     const again = ledger.run.queued;
     ledger.run = { active: false, queued: false, startedAt: 0 };
-    if (again) await requestRun(tx, conversationId, ledger, Date.now());
+    // The fork's requests read this conversation's context, so the provider keeps the cache from their end on.
+    touch(ledger, now);
+    if (again) await requestRun(tx, conversationId, ledger, now);
+  }
+
+  /** Record a use of the prompt cache at `at`, when it is later than the last one recorded. */
+  function touch(ledger: Ledger, at: number): void {
+    ledger.cache = { touchedAt: Math.max(ledger.cache?.touchedAt ?? 0, at) };
   }
 
   /**
@@ -134,8 +158,11 @@ export function memoryTasks(config: MemoryConfig) {
    * made at the last boundary the ledger recorded, never at whatever the newest entry is by the time the task runs:
    * in the middle of a run that can be a tool call whose results do not exist yet.
    */
-  async function requestRun(tx: Tx, conversationId: ConversationId, ledger: Ledger, now: number): Promise<void> {
+  async function requestRun(tx: Tx, conversationId: ConversationId, ledger: Ledger, now: number, size?: number): Promise<void> {
     if (spansWithoutJournal(ledger).length === 0) return;
+    // Below `prepareFromTokens` nothing is prepared: most conversations never get near a line, and a later fork run
+    // covers every span that still waits for its journal entry.
+    if (size !== undefined && size < config.prepareFromTokens) return;
     if (ledger.run.active && now - ledger.run.startedAt < RUN_STALE_MS) {
       ledger.run.queued = true;
       return;
@@ -179,13 +206,26 @@ export function memoryTasks(config: MemoryConfig) {
       newest = (await closeSpan(tx, conversationId, ledger, options.closeOpenSpan ? "silence" : "size", config.foldSize))?.newest ?? newest;
     }
     if (newest !== undefined) ledger.boundary = newest;
-    await requestRun(tx, conversationId, ledger, options.now);
+    const size = estimateContext(view);
+    await requestRun(tx, conversationId, ledger, options.now, size);
 
-    if (options.line === undefined || estimateContext(view) <= options.line) return;
+    if (options.line === undefined || size <= options.line) return;
     await applyCompaction(tx, conversationId, ledger, view);
   }
 
-  /** The silence timer: when no activity arrives for `silenceMs`, the open span is closed. Activity restarts it. */
+  /** When the newest request of the context started, as pi-ai stamps an assistant message; `undefined` without one. */
+  function lastRequestAt(view: ContextView): number | undefined {
+    const last = view.messages.findLast((message) => message.role === "assistant");
+    return last === undefined ? undefined : last.timestamp;
+  }
+
+  /**
+   * The silence timer of an idle conversation, in two steps. First, just before the provider's prompt cache would
+   * expire (`prepareMarginMs` before it), it closes the open span and starts a fork run, which reads the context while
+   * the cache is still warm. Then, with a soft line set, it waits until the cache has expired (`coldMarginMs` after the
+   * last use, a fork run's included) and applies what is pending if the context is above the soft line: the next
+   * request has to write the whole context anyway, so the edits cost no cache. Activity in between ends both steps.
+   */
   const SilenceTimer = defineTask<Record<string, never>, TimerState, null>({
     name: "jcm.silence-timer",
     version: 1,
@@ -194,25 +234,58 @@ export function memoryTasks(config: MemoryConfig) {
       wait: async (_task, runtime, context) => {
         const ledger = await runtime.snapshot(LedgerDoc, runtime.conversationId, context);
         const last = ledger?.timer.last ?? runtime.now();
-        await runtime.sleepUntil(last + config.silenceMs, { phase: "check", armedFor: last }, context);
+        const { cacheLifetimeMs } = await piSettings(runtime, context);
+        const prepareAt = last + Math.max(0, cacheLifetimeMs - config.prepareMarginMs);
+        await runtime.sleepUntil(prepareAt, { phase: "check", armedFor: last }, context);
       },
       check: async (task, runtime, context) => {
         const conversationId = runtime.conversationId;
         const view = await runtime.context(conversationId, context);
         const pi = await piSettings(runtime, context);
+        const armedFor = task.state.checkpoint.armedFor;
         await runtime.commit(async (tx) => {
           const ledger = await ownLedger(tx, conversationId);
           if (ledger === undefined) return completed;
           // Activity arrived while it slept: wait again from the new time.
-          if (ledger.timer.last !== task.state.checkpoint.armedFor) return { status: "running", checkpoint: { phase: "wait" } };
+          if (ledger.timer.last !== armedFor) return { status: "running", checkpoint: { phase: "wait" } };
           // A run in progress is not silence.
           if ((await tx.doc(LiveDoc, conversationId)).run !== undefined) {
             ledger.timer.last = runtime.now();
             return { status: "running", checkpoint: { phase: "wait" } };
           }
-          ledger.timer.armed = false;
           if (pi.write) await configure(tx, conversationId, { compaction: config.compaction });
           await afterActivity(tx, conversationId, ledger, view, { now: runtime.now(), closeOpenSpan: true, line: pi.line });
+          if (config.softLineTokens <= 0) {
+            ledger.timer.armed = false;
+            return completed;
+          }
+          const until = Math.max(ledger.cache?.touchedAt ?? 0, armedFor) + pi.cacheLifetimeMs + config.coldMarginMs;
+          return { status: "sleeping", checkpoint: { phase: "cold", armedFor }, until };
+        }, context);
+      },
+      cold: async (task, runtime, context) => {
+        const conversationId = runtime.conversationId;
+        const view = await runtime.context(conversationId, context);
+        const pi = await piSettings(runtime, context);
+        const armedFor = task.state.checkpoint.armedFor;
+        await runtime.commit(async (tx) => {
+          const ledger = await ownLedger(tx, conversationId);
+          if (ledger === undefined) return completed;
+          // Activity: the cache is in use again, so nothing is applied now. The timer starts over from that activity.
+          if (ledger.timer.last !== armedFor) return { status: "running", checkpoint: { phase: "wait" } };
+          if ((await tx.doc(LiveDoc, conversationId)).run !== undefined) {
+            ledger.timer.last = runtime.now();
+            return { status: "running", checkpoint: { phase: "wait" } };
+          }
+          const now = runtime.now();
+          // A fork run still reads the context: its end is the cache's last use. Look again once it has ended.
+          if (ledger.run.active && now - ledger.run.startedAt < RUN_STALE_MS) {
+            return { status: "sleeping", checkpoint: { phase: "cold", armedFor }, until: now + config.coldMarginMs };
+          }
+          const coldAt = Math.max(ledger.cache?.touchedAt ?? 0, armedFor) + pi.cacheLifetimeMs + config.coldMarginMs;
+          if (now < coldAt) return { status: "sleeping", checkpoint: { phase: "cold", armedFor }, until: coldAt };
+          ledger.timer.armed = false;
+          if (estimateContext(view) > config.softLineTokens) await applyCompaction(tx, conversationId, ledger, view);
           return completed;
         }, context);
       },
@@ -227,7 +300,8 @@ export function memoryTasks(config: MemoryConfig) {
 
   /**
    * Runs after a tool round when there is something to do, and at the end of every run: it stores Pi Durable's
-   * compaction settings in the conversation, closes spans, starts fork runs and applies what is pending.
+   * compaction settings in the conversation, closes spans, starts fork runs and applies what is pending above Pi
+   * Durable's line. It also records when the newest request started, from which the silence timer counts.
    */
   const Tick = defineTask<Record<string, never>, TickState, null>({
     name: "jcm.tick",
@@ -244,7 +318,9 @@ export function memoryTasks(config: MemoryConfig) {
           const now = runtime.now();
           if (pi.write) await configure(tx, conversationId, { compaction: config.compaction });
           await afterActivity(tx, conversationId, ledger, view, { now, closeOpenSpan: false, line: pi.line });
-          ledger.timer.last = now;
+          const requested = lastRequestAt(view);
+          ledger.timer.last = requested === undefined ? now : Math.min(requested, now);
+          touch(ledger, ledger.timer.last);
           if (!ledger.timer.armed) {
             ledger.timer.armed = true;
             await tx.createTask(SilenceTimer, {}, { ownership: { kind: "conversation" }, conversationId, background: true });

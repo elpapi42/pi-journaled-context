@@ -27,13 +27,13 @@ JCM combines three ideas, each from someone else's work:
 
 | Term | Meaning |
 | --- | --- |
-| Span | A fixed amount of new activity. A span closes after a tool round or at the end of a run, and closing it starts a fork run. |
+| Span | A fixed amount of new activity. A span closes after a tool round or at the end of a run once it is large enough, or when the conversation has been idle until just before the provider's prompt cache would expire. Closing it starts a fork run, unless the context is still smaller than `prepareFromTokens`. |
 | Fork run | A forked copy of the conversation that decides what to compress and remove and writes the journal entry of the span. It changes nothing in the context; its decisions are stored as pending. |
 | Rank | The level of a journal entry. A rank 1 journal entry covers one span. When a rank holds too many, its oldest fold into one journal entry of the next rank. The place and id of that coarser journal entry are reserved as soon as the entries it will cover exist, so every journal entry sits in time order with an id in order. |
-| Compaction | Ours, replacing Pi Durable's. When the context passes the size at which Pi Durable would compact, it applies everything pending as context edits, and drops the system prompt changes collected since the last one. It calls no model, so it is immediate. |
+| Compaction | Ours, replacing Pi Durable's. It applies everything pending as context edits, and drops the system prompt changes collected since the last one: when the context passes the size at which Pi Durable would compact (the hard line), or, above the soft line, once the prompt cache has expired while the conversation is idle. It calls no model, so it is immediate. |
 | Recall | A tool that returns what is behind an id: the journal entries a higher rank was folded from, the original entries of a span, or the original of a compressed result. |
 
-Between compactions the context only grows by the agent's own activity, so the provider's cache stays valid. A compaction makes the provider process the context again from the oldest thing it changed, and the provider drops the model's thinking after that point. So nothing is applied before Pi Durable's line, also in the middle of a run.
+Between compactions the context only grows by the agent's own activity, so the provider's cache stays valid. A compaction makes the provider process the context again from the oldest thing it changed, and the provider drops the model's thinking after that point. So while the cache is warm nothing is applied before Pi Durable's line, also in the middle of a run; once it has expired, the next request writes the whole context anyway, and edits above the soft line cost nothing.
 
 ## What the model sees
 
@@ -92,7 +92,12 @@ With Headless Pi, settings are read from `<workspace>/.hpi/pi-journaled-context.
 | `foldSize` | 10 | How many of a rank's oldest journal entries fold into one |
 | `recallPageTokens` | 20000 | Most raw history one recall answer returns |
 | `forkTurnLimit` | 16 | Turns a fork run may take |
-| `silenceMs` | 180000 | Silence that closes an open span |
+| `softLineTokens` | 0 (off) | Above this size, what is pending is applied once the prompt cache has expired while the conversation is idle; see [The soft line](#the-soft-line) |
+| `prepareFromTokens` | 0 | No fork run starts while the context is smaller than this; spans still close, and a later fork run covers them |
+| `cacheLifetimeMs` | 300000 | How long the provider keeps the prompt cache after a request, when the model catalog does not say |
+| `cacheLifetimeByModel` | `{}` | The same for an exact `provider/model`, in milliseconds; it comes before the catalog |
+| `prepareMarginMs` | 30000 | An idle conversation's open span closes, and its fork run starts, this long before the cache would expire |
+| `coldMarginMs` | 15000 | The soft line's apply waits this long after the cache would expire |
 | `codemodeOnly` | false | Offer the memory tools only to codemode scripts, and keep the four maintenance tools out of codemode's tool list. Recommended; see below. |
 
 Token counts are estimates, as pi-ai estimates them.
@@ -129,6 +134,19 @@ What happens at the line:
 1. After a tool round and at the end of a run, the extension counts the context as Pi Durable does. Above the line it applies what is pending, in one entry that is also a head marker (see below).
 2. Before the next request, Pi Durable writes one complete system prompt after the marker. It still counts the size the provider reported for the last request, or estimates the context after a marker, so it starts a compaction. Its `beforeCompact` hook is asked, and this extension declines.
 3. The request goes out with the edited context. The provider reports the new size, and Pi Durable stays quiet until the line is passed again.
+
+### The soft line
+
+The hard line applies edits while the provider's prompt cache is warm, so each time the provider writes the context again from the oldest edit. The soft line uses the moments when that write happens anyway: after the cache has expired.
+
+An idle conversation goes through two steps, both counted from the start of its newest request, which is when it last used the cache:
+
+1. **Prepare while the cache is warm.** `prepareMarginMs` before the cache would expire, the open span closes and its fork run starts. The fork reads the context from the cache, which keeps the cache alive until the fork's own last request.
+2. **Apply once it is cold.** When the cache has expired after its last use, the fork run's included, and `coldMarginMs` more have passed, the extension applies what is pending if the context is still above `softLineTokens`. The next request writes the whole context in any case.
+
+Activity in between ends both steps: the cache is in use again, nothing is applied, and the timer starts over from the new request. The cache lifetime is the model catalog's (`promptCache`, short or long as the harness's `cacheRetention`), an entry of `cacheLifetimeByModel`, or `cacheLifetimeMs`. Anthropic's is 300 s, so the fork starts 4 min 30 s after the newest request. For a provider whose catalog entry has no lifetime, such as OpenAI's, the default is a guess; OpenAI charges no extra for writing the cache, so a wrong guess costs little.
+
+The soft line only applies what a fork run prepared, so `prepareFromTokens` should stay below it.
 
 ### System prompt changes
 
@@ -175,7 +193,7 @@ The extension adds nothing to the system prompt. The agent learns about recall f
 
 ## Limits of this version
 
-- **A compaction can come in the middle of a run.** A run that passes the line is edited at its next tool round. The model then loses its own thinking from the edited point on, and the provider processes the context again from there.
+- **A compaction can come in the middle of a run.** A run that passes the hard line is edited at its next tool round; the soft line only applies between runs. The model then loses its own thinking from the edited point on, and the provider processes the context again from there.
 - **Above the line the only measures are to apply what is pending and to drop earlier system prompt changes.** When there is nothing of either, the context stays above it, and Pi Durable starts and ends a compaction before every request. If the context reaches the model's window, the provider rejects the request, the extension declines the compaction Pi Durable starts for that, and the run fails with the provider's error.
 - **The line does not move.** It is a size, not an amount of new activity. As the journal and the kept messages grow, the context after a compaction comes closer to the line and compactions come closer together.
 - **Pi Durable's rules are copied.** `src/pi.ts` holds copies of how Pi Durable 1.6.0 picks the compaction settings of a conversation and counts its context, because Pi Durable exports only their types. If a later version changes them, the extension applies at another size than the one where Pi Durable compacts.
@@ -204,7 +222,7 @@ The code is TypeScript that Node runs directly, with no build step.
 | `src/ledger.ts` | The ledger document: spans, journal entries and pending decisions |
 | `src/render.ts` | Headers and journal entries as the model sees them |
 | `src/hooks.ts` | The hooks into Pi Durable's generation, compaction and tool tasks |
-| `src/tasks.ts` | The tick after a tool round and at the end of a run, the silence timer and the fork run |
+| `src/tasks.ts` | The tick after a tool round and at the end of a run, the silence timer (prepare before the cache expires, apply above the soft line once it has) and the fork run |
 | `src/pi.ts` | Copies of Pi Durable's compaction rules: the settings of a conversation, the size of its context, the line |
 | `src/spans.ts` | Counting activity and closing spans |
 | `src/compaction.ts` | Turning pending decisions into context edits |
