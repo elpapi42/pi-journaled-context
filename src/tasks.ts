@@ -2,7 +2,7 @@ import { configure, defineTask, LiveDoc, type CompactionSettings, type ContextVi
 import type { Context } from "@earendil-works/chord/context";
 import { applyCompaction } from "./compaction.ts";
 import type { MemoryConfig } from "./config.ts";
-import { asConversationId, asEntryId, hasPending, LedgerDoc, ownLedger, spansWithoutJournal, type Ledger } from "./ledger.ts";
+import { asConversationId, asEntryId, LedgerDoc, ownLedger, spansWithoutJournal, type Ledger } from "./ledger.ts";
 import { recordRemovalResults } from "./history.ts";
 import { compactionPolicy, estimateContext, settingsKey, triggerPoint } from "./pi.ts";
 import { forkInstruction } from "./prompts.ts";
@@ -182,7 +182,7 @@ export function memoryTasks(config: MemoryConfig) {
     await requestRun(tx, conversationId, ledger, options.now);
 
     if (options.line === undefined || estimateContext(view) <= options.line) return;
-    if (hasPending(ledger)) await applyCompaction(tx, conversationId, ledger, view);
+    await applyCompaction(tx, conversationId, ledger, view);
   }
 
   /** The silence timer: when no activity arrives for `silenceMs`, the open span is closed. Activity restarts it. */

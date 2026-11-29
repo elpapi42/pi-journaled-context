@@ -69,7 +69,42 @@ export function cutPoint(view: ContextView, keepRecentTokens: number): number {
     kept += messagesTokens(view.contributions[index] ?? []);
     if (kept >= keepRecentTokens) return view.entries[index]!.id;
   }
-  return view.entries[0]?.id ?? 0;
+  return oldestEntry(view);
+}
+
+/**
+ * The oldest entry of the context. With a head marker Pi Durable puts the marker first, so the entries are not in
+ * id order; without one the first entry is the oldest.
+ */
+export function oldestEntry(view: Pick<ContextView, "entries">): number {
+  if (view.entries.length === 0) return 0;
+  return view.entries.reduce((oldest, entry) => Math.min(oldest, entry.id), Number.POSITIVE_INFINITY);
+}
+
+/**
+ * Where the context starts: the `head` of the head marker, or the oldest entry without one. A head marker that points
+ * here keeps the whole context, see `applyCompaction()`.
+ */
+export function rangeStart(view: Pick<ContextView, "head" | "entries">): number {
+  return view.head?.head ?? oldestEntry(view);
+}
+
+/** Pi Durable's kind for a system prompt or tool change, `SystemEntry.kind`. */
+const SYSTEM_KIND = "pi.system";
+
+/**
+ * Whether the context still shows earlier system prompt changes that Pi Durable would drop at its own compaction:
+ * more than one `pi.system` entry shows something, and Pi Durable is not already about to write a fresh baseline, which
+ * it does before the next request when the head marker has no `pi.system` entry after it.
+ */
+export function staleSystemPrompt(view: Pick<ContextView, "head" | "entries" | "contributions">): boolean {
+  const head = view.head;
+  if (head !== undefined && !view.entries.some((entry) => entry.kind === SYSTEM_KIND && entry.id > head.id)) return false;
+  let shown = 0;
+  view.entries.forEach((entry, index) => {
+    if (entry.kind === SYSTEM_KIND && (view.contributions[index]?.length ?? 0) > 0) shown++;
+  });
+  return shown > 1;
 }
 
 /** Estimated size of the context a request would send. */

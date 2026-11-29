@@ -1,7 +1,7 @@
 import type { ContextEdit, ContextView, ConversationId, Tx } from "@earendil-works/pi-durable";
 import { asEntryId, COMPACTION_KIND, type JournalEntry, type Ledger } from "./ledger.ts";
 import { journalMessage } from "./render.ts";
-import { isVisible, resultsOf, toolResultMessage } from "./view.ts";
+import { isVisible, rangeStart, resultsOf, staleSystemPrompt, toolResultMessage } from "./view.ts";
 
 /** What one compaction applied, stored on its entry for inspection. */
 export type CompactionSummary = { compressed: number[]; removed: number[]; journal: number[] };
@@ -81,7 +81,13 @@ function visibleAnchors(ledger: Ledger, entry: JournalEntry): number[] {
 
 /**
  * Our compaction: apply everything pending as one entry of edits, in the caller's commit. Returns what was applied,
- * or `undefined` when nothing was pending.
+ * or `undefined` when nothing was written.
+ *
+ * The entry is also a head marker whose `head` is where the context already starts, so it keeps the whole context.
+ * Pi Durable does the same at each of its own compactions: before the next request it writes one complete system prompt
+ * and tool set and omits every earlier `pi.system` entry, so the prompt changes collected since the last compaction
+ * leave the context. When nothing changed, that prompt is the same as the one it replaces, and the request starts with
+ * the same bytes. With nothing pending, a marker alone is written when earlier prompt changes are still shown.
  */
 export async function applyCompaction(
   tx: Tx,
@@ -90,7 +96,9 @@ export async function applyCompaction(
   view: ContextView,
 ): Promise<CompactionSummary | undefined> {
   const { edits, summary } = buildEdits(ledger, view);
-  if (edits.length === 0) return undefined;
-  await tx.appendEntry(owner, { kind: COMPACTION_KIND, data: summary, edits });
+  if (edits.length === 0 && !staleSystemPrompt(view)) return undefined;
+  if (view.entries.length === 0) return undefined;
+  const head = asEntryId(rangeStart(view));
+  await tx.appendEntry(owner, { kind: COMPACTION_KIND, data: summary, head, ...(edits.length === 0 ? {} : { edits }) });
   return summary;
 }

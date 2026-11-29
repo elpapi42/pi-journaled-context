@@ -8,7 +8,7 @@ import { withHeaders } from "./render.ts";
 import type { memoryTasks } from "./tasks.ts";
 import { entryTokens } from "./tokens.ts";
 import { MEMORY_TOOL_NAMES } from "./tools/index.ts";
-import { entryRole } from "./view.ts";
+import { entryRole, staleSystemPrompt } from "./view.ts";
 
 /** The tool a model calls to run a codemode script. Scripts run by a worker fork may only reach the memory tools. */
 const CODEMODE_TOOL = "codemode";
@@ -59,13 +59,15 @@ async function tickDue(api: HookApi, ledger: Ledger | undefined, config: MemoryC
     cursor = page.next;
   } while (cursor !== undefined);
 
-  if (!hasPending(ledger) || agent?.model === undefined) return false;
+  if (agent?.model === undefined) return false;
+  const view = await requestView(api, context);
+  if (!hasPending(ledger) && !staleSystemPrompt(view)) return false;
   // The settings of the harness are on the object a hook receives in Pi Durable 1.6, though the documented hook
   // interface does not list them. Without them Pi Durable's defaults stand in, as they do in a harness that sets none.
   const harness = (api as HookApi & { settings?: { compaction?: CompactionSettings } }).settings?.compaction;
   const policy = compactionPolicy(harness, agent.model, config.compaction ?? agent.compaction);
   const line = triggerPoint(policy, api.models.getModel(agent.model.provider, agent.model.modelId)?.contextWindow);
-  return line !== undefined && estimateContext(await requestView(api, context)) > line;
+  return line !== undefined && estimateContext(view) > line;
 }
 
 export function memoryHooks(tasks: ReturnType<typeof memoryTasks>, config: MemoryConfig) {

@@ -30,7 +30,7 @@ JCM combines three ideas, each from someone else's work:
 | Span | A fixed amount of new activity. A span closes after a tool round or at the end of a run, and closing it starts a fork run. |
 | Fork run | A forked copy of the conversation that decides what to compress and remove and writes the journal entry of the span. It changes nothing in the context; its decisions are stored as pending. |
 | Rank | The level of a journal entry. A rank 1 journal entry covers one span. When a rank holds too many, its oldest fold into one journal entry of the next rank. The place and id of that coarser journal entry are reserved as soon as the entries it will cover exist, so every journal entry sits in time order with an id in order. |
-| Compaction | Ours, replacing Pi Durable's. When the context passes the size at which Pi Durable would compact, it applies everything pending as context edits. It calls no model, so it is immediate. |
+| Compaction | Ours, replacing Pi Durable's. When the context passes the size at which Pi Durable would compact, it applies everything pending as context edits, and drops the system prompt changes collected since the last one. It calls no model, so it is immediate. |
 | Recall | A tool that returns what is behind an id: the journal entries a higher rank was folded from, the original entries of a span, or the original of a compressed result. |
 
 Between compactions the context only grows by the agent's own activity, so the provider's cache stays valid. A compaction makes the provider process the context again from the oldest thing it changed, and the provider drops the model's thinking after that point. So nothing is applied before Pi Durable's line, also in the middle of a run.
@@ -126,9 +126,20 @@ This puts the line at 200,000 tokens for a model with a window of 1,000,000 and 
 
 What happens at the line:
 
-1. After a tool round and at the end of a run, the extension counts the context as Pi Durable does. Above the line it applies what is pending.
-2. Before the next request, Pi Durable still counts the size the provider reported for the last one, so it starts a compaction. Its `beforeCompact` hook is asked, and this extension declines.
+1. After a tool round and at the end of a run, the extension counts the context as Pi Durable does. Above the line it applies what is pending, in one entry that is also a head marker (see below).
+2. Before the next request, Pi Durable writes one complete system prompt after the marker. It still counts the size the provider reported for the last request, or estimates the context after a marker, so it starts a compaction. Its `beforeCompact` hook is asked, and this extension declines.
 3. The request goes out with the edited context. The provider reports the new size, and Pi Durable stays quiet until the line is passed again.
+
+### System prompt changes
+
+Pi Durable renders the system prompt before every request. When it changed since the last request, because a prompt file, an extension's section or a tool list changed, Pi Durable does not rewrite the start of the conversation: it appends the change as a `pi.system` entry where the conversation is. Models that take system messages in the middle of a conversation get each change there, in full: the changed sections, or every section again when a new section is inserted between others. Pi Durable drops these at its own compaction, whose head marker makes it write one complete prompt before the next request and leave out every earlier `pi.system` entry.
+
+This extension does the same at each of its compactions. Its compaction entry is also a head marker, and the marker's `head` is where the context already starts: the start of the conversation, or the head of an earlier marker or reset. Nothing leaves the context and every edit still applies, but before the next request Pi Durable writes one current prompt and tool set, which leads the request, and leaves out the earlier ones.
+
+- When nothing changed, the new prompt is the same as the one it replaces, and the request starts with the same bytes, so the provider's cache is kept.
+- When something changed, the provider processes the context again from the start, once, and the earlier changes are gone.
+- Above the line with nothing pending, a marker alone is written when earlier prompt changes are still in the context, and none while the prompt is clean.
+- Until the provider reports a size after the marker, Pi Durable and the extension estimate the context from the messages, as Pi Durable does after its own compaction.
 
 A worker fork has Pi Durable's compaction turned off, so none of this happens in a fork run.
 
@@ -165,13 +176,13 @@ The extension adds nothing to the system prompt. The agent learns about recall f
 ## Limits of this version
 
 - **A compaction can come in the middle of a run.** A run that passes the line is edited at its next tool round. The model then loses its own thinking from the edited point on, and the provider processes the context again from there.
-- **Above the line the only measure is to apply what is pending.** When nothing is pending, the context stays above it, and Pi Durable starts and ends a compaction before every request. If the context reaches the model's window, the provider rejects the request, the extension declines the compaction Pi Durable starts for that, and the run fails with the provider's error.
+- **Above the line the only measures are to apply what is pending and to drop earlier system prompt changes.** When there is nothing of either, the context stays above it, and Pi Durable starts and ends a compaction before every request. If the context reaches the model's window, the provider rejects the request, the extension declines the compaction Pi Durable starts for that, and the run fails with the provider's error.
 - **The line does not move.** It is a size, not an amount of new activity. As the journal and the kept messages grow, the context after a compaction comes closer to the line and compactions come closer together.
 - **Pi Durable's rules are copied.** `src/pi.ts` holds copies of how Pi Durable 1.6.0 picks the compaction settings of a conversation and counts its context, because Pi Durable exports only their types. If a later version changes them, the extension applies at another size than the one where Pi Durable compacts.
 - **A manual `compact()` does nothing** in a conversation that selects the extension: it is declined like any other.
 - **Forks do not always read the parent's cache on OpenAI.** A fork gets a new provider session identity, and in tests most forks paid full price for their first request there. On Anthropic every fork read the cache.
 - **Two hooks read what Pi Durable's documented hook interface does not list:** the header hook maps messages to entries with `context()`, and the hook after a tool round reads the compaction settings of the harness from `settings`. Without the first it falls back to the documented entry reads, without the second to Pi Durable's default settings.
-- **The whole history stays in Pi Durable's active range,** because the head of the context never moves. Very long conversations will need more work here.
+- **The whole history stays in Pi Durable's active range,** because the head marker always points at the start of the context. Very long conversations will need more work here.
 - **The fork of each fork run stays in storage** as a conversation owned by the task that made it.
 - **A reset starts from nothing, also for the memory.** After `reset()` the journal entries from before it are not shown, which is what a reset means. The ledger is not cleared, though, so old journal entries still count toward their rank.
 - Needs Pi Durable 1.6.0 or later. On 1.6.0 the tests pass and it runs in Headless Pi. The models it was tried with, on 1.5.2: `gpt-6-sol`, `gpt-6-luna`, Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2.

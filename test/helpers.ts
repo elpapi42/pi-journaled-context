@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { CompactionTask, createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, type Conversation, type EntryRecord } from "@earendil-works/pi-durable";
+import { CompactionTask, createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, type Conversation, type EntryRecord, type PromptSection } from "@earendil-works/pi-durable";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createMemoryExtension, LedgerDoc, type Ledger, type MemoryConfig } from "../src/index.ts";
@@ -95,7 +95,7 @@ export async function forks(t: { root: Conversation }) {
 /** One call of Pi Durable's `beforeCompact` hook, as an extension selected before the memory extension sees it. */
 export type Firing = { conversationId: number; reason: string; entries: number };
 
-export async function setup(config: Partial<MemoryConfig>, respond: Responder, options: { codemode?: boolean } = {}) {
+export async function setup(config: Partial<MemoryConfig>, respond: Responder, options: { codemode?: boolean; sections?: PromptSection[] } = {}) {
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
@@ -110,7 +110,7 @@ export async function setup(config: Partial<MemoryConfig>, respond: Responder, o
     return respond(messages, count++);
   }));
   const registry = createRegistry();
-  registry.install(defineExtension({ name: "test-tools", tools: [lookup] }));
+  registry.install(defineExtension({ name: "test-tools", tools: [lookup], ...(options.sections === undefined ? {} : { sections: options.sections }) }));
   if (options.codemode) registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
   // An extension that only wants to know about compactions: selected before the memory extension, it decides nothing.
   const firings: Firing[] = [];
