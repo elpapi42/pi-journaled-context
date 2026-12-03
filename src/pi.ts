@@ -5,7 +5,7 @@ import { DEFAULT_COMPACTION_POLICY, type CompactionPolicy, type CompactionSettin
 /**
  * Pi Durable's own compaction rules, copied: which settings apply to a conversation, how large it counts the context,
  * and at which size it starts a compaction. Pi Durable exports the types of these but not the functions
- * (`harness/compaction.js` and `harness/generation.js`, version 1.6.0). The extension must reach the same numbers as
+ * (`harness/compaction.js` and `harness/generation.js`, version 1.6.0, unchanged in 1.8.0). The extension must reach the same numbers as
  * Pi Durable does, because it applies its edits at the size where Pi Durable starts a compaction.
  */
 

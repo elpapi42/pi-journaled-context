@@ -101,7 +101,7 @@ export function memoryHooks(tasks: ReturnType<typeof memoryTasks>, config: Memor
     // replace the old part with one summary; the tick has applied the prepared edits instead by then. The decision
     // comes last in the chain: Pi Durable asks no extension after the first one that decides, so an extension that
     // only wants to know about the compaction is selected before this one and returns nothing.
-    hook(CompactionTask, { beforeCompact: () => ({ decline: true as const }) }),
+    hook(CompactionTask, { beforeCompact: () => ({ kind: "decline" as const }) }),
     hook(ToolTask, {
       // A worker fork is a copy of the agent with all of its tools. It must not act on the world.
       beforeTool: async (call, api, context) => {
