@@ -118,7 +118,8 @@ export async function setup(config: Partial<MemoryConfig>, respond: Responder, o
     name: "compaction-observer",
     hooks: [hook(CompactionTask, { beforeCompact: (compaction, api) => { firings.push({ conversationId: api.conversationId, reason: compaction.reason, entries: compaction.entries.length }); return undefined; } })],
   }));
-  const memory = createMemoryExtension(config);
+  // These tests measure the prompt and its tokens without the tool list; test/section.test.ts covers the list.
+  const memory = createMemoryExtension({ describeTools: false, ...config });
   registry.install(memory);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, ctx);
   const root = await harness.root(ctx, { agent: { model: { provider: faux.provider.id, modelId: faux.provider.getModels()[0]!.id } } });

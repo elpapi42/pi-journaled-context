@@ -52,9 +52,15 @@ export type MemoryConfig = {
    * reached through codemode.
    */
   codemodeOnly: boolean;
+  /**
+   * Whether the prompt section lists the tools, with their declarations for scripts, for hosts that leave each
+   * extension to list its own tools. `false` for a host whose codemode section lists every tool itself.
+   */
+  describeTools: boolean;
 };
 
 export const DEFAULT_CONFIG: MemoryConfig = {
+  describeTools: true,
   spanTokens: 20_000,
   journalEntryTokens: 300,
   compressedTextTokens: 300,
