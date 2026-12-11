@@ -30,7 +30,10 @@ const oldest = (entries: EntryRecord[]) => Math.min(...entries.map((entry) => en
 /** A system message as the provider gets it, without the time it was written, which is not sent. */
 const sent = (message: Message) => JSON.stringify({ ...message, timestamp: 0 });
 
-/** Change the prompt twice: once a section's text, once a new section in the middle, which re-adds every section. */
+/**
+ * Change the prompt twice: once a section's text, once a new section in the middle. Since Pi Durable 1.9 each change
+ * sends only what changed, so the context holds the baseline and two change entries.
+ */
 async function changePrompt(t: { say: (text: string) => Promise<unknown> }, text: Record<string, string | undefined>) {
   text.rules = "Rule two. ".repeat(60);
   await t.say("hello");
@@ -46,7 +49,7 @@ test("a compaction drops the prompt changes collected since the start, and the n
     await changePrompt(t, text);
     await t.say("lookup beta");
     await t.settle();
-    assert.equal(systemsOf(await t.root.context(ctx)).length, 4, "before: the baseline, a patch, and a remove-all/re-add-all pair");
+    assert.equal(systemsOf(await t.root.context(ctx)).length, 3, "before: the baseline and two changes");
     assert.equal(compactions(await t.entries()).length, 0);
 
     await t.say("lookup gamma");
@@ -64,7 +67,7 @@ test("a compaction drops the prompt changes collected since the start, and the n
     assert.deepEqual(Object.keys(systems[0]!.sections ?? {}), ["rules", "extra", "tail"], "with the current sections in order");
     assert.match(String(systems[0]!.sections?.rules), /Rule two/);
     assert.ok(view.messages.some((message) => message.role === "user" && textOf(message).includes("lookup gamma")), "the conversation itself is still there");
-    assert.equal(entries.filter((entry) => entry.kind === "pi.system").length, 5, "the four earlier entries stay in storage, only out of the context, beside the fresh baseline");
+    assert.equal(entries.filter((entry) => entry.kind === "pi.system").length, 4, "the three earlier entries stay in storage, only out of the context, beside the fresh baseline");
     assert.equal(JSON.parse(t.systems.at(-1)!).length, 1, "the last request carried one system message");
 
     // A fork run made after the marker sees the cleaned context too.
@@ -110,7 +113,7 @@ test("with no prompt change the rewritten prompt is the same, so the request sta
 test("above the line with nothing pending, a marker alone drops stale prompt changes, once", async () => {
   const { text, sections } = prompt();
   // The fork writes nothing, so nothing is ever pending.
-  const t = await setup({ spanTokens: 100_000, compaction: lineAt(1900, 300) }, scriptedModel(() => []), { sections });
+  const t = await setup({ spanTokens: 100_000, compaction: lineAt(1800, 300) }, scriptedModel(() => []), { sections });
   try {
     await t.say("lookup alpha");
     await changePrompt(t, text);
@@ -119,14 +122,14 @@ test("above the line with nothing pending, a marker alone drops stale prompt cha
     assert.equal(applied.length, 1, "the tick at the end of the run wrote a marker");
     assert.equal(applied[0]!.edits, undefined, "with no edits");
     assert.equal(applied[0]!.head, oldest(entries));
-    const sizeBefore = await t.size();
 
     await t.say("thanks");
     await t.say("thanks again");
     entries = await t.entries();
     assert.equal(compactions(entries).length, 1, "no further marker once the prompt is clean, though the context stays above the line");
+    // One system message is left. Since Pi Durable 1.9 the stale changes are small (only what changed), so the context
+    // no longer shrinks much, and two more turns can outweigh them.
     assert.equal(systemsOf(await t.root.context(ctx)).length, 1);
-    assert.ok((await t.size()) < sizeBefore, `the context shrank (${sizeBefore} -> ${await t.size()})`);
   } finally {
     await t.close();
   }

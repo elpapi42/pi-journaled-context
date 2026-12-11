@@ -35,9 +35,10 @@ test("with codemodeOnly, only recall is shown to the agent, and a fork does its 
     await t.say("lookup beta");
     await t.settle();
 
-    // What the main agent is told: recall is declared in the codemode section, the maintenance tools are nowhere.
+    // What the main agent is told: the memory namespace in the codemode section (api("memory") shows recall), the
+    // maintenance tools nowhere.
     const system = t.systems[0]!;
-    assert.ok(system.includes("jcm_recall"), "recall is listed for codemode scripts");
+    assert.ok(system.includes("- memory: Recall what compaction shortened"), "the memory namespace is listed for codemode scripts");
     for (const name of ["jcm_compress", "jcm_remove", "jcm_cancel", "jcm_journal"]) {
       assert.ok(!system.includes(name), `${name} is not mentioned in the system prompt`);
     }

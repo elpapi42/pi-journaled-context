@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createMemoryExtension } from "../src/index.ts";
+import { createMemoryExtension, NAMESPACE } from "../src/index.ts";
 
 const declared = async (overrides: Record<string, unknown>) => {
   const sections = createMemoryExtension(overrides).sections ?? [];
@@ -10,8 +10,12 @@ const declared = async (overrides: Record<string, unknown>) => {
   return [...text.matchAll(/^tools\.([a-z_]+)\(/gm)].map((m) => m[1]);
 };
 
-test("the section lists the tools; with codemodeOnly only recall, since the maintenance tools are deferred", async () => {
-  assert.deepEqual(await declared({}), ["jcm_compress", "jcm_remove", "jcm_cancel", "jcm_journal", "jcm_recall"]);
-  assert.deepEqual(await declared({ codemodeOnly: true }), ["jcm_recall"]);
-  assert.deepEqual(createMemoryExtension({ describeTools: false }).sections ?? [], []);
+test("by default no section: the tools are the memory namespace", async () => {
+  assert.deepEqual(createMemoryExtension({}).sections ?? [], []);
+  assert.deepEqual(createMemoryExtension({}).namespace, NAMESPACE);
+});
+
+test("describeTools lists the tools; with codemodeOnly only recall, since the maintenance tools are deferred", async () => {
+  assert.deepEqual(await declared({ describeTools: true }), ["jcm_compress", "jcm_remove", "jcm_cancel", "jcm_journal", "jcm_recall"]);
+  assert.deepEqual(await declared({ codemodeOnly: true, describeTools: true }), ["jcm_recall"]);
 });

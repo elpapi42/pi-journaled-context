@@ -99,7 +99,7 @@ With Headless Pi, settings are read from `<workspace>/.hpi/pi-journaled-context.
 | `prepareMarginMs` | 30000 | An idle conversation's open span closes, and its fork run starts, this long before the cache would expire |
 | `coldMarginMs` | 15000 | The soft line's apply waits this long after the cache would expire |
 | `codemodeOnly` | false | Offer the memory tools only to codemode scripts, and keep the four maintenance tools out of codemode's tool list. Recommended; see below. |
-| `describeTools` | true | Whether the prompt section (`journaled-context`) lists the tools: a line for each tool the model calls, then a `ts` block declaring each tool scripts call, for hosts (such as Headless Pi's built-in codemode) that leave each extension to list its own tools. Set `false` where codemode already lists every tool. |
+| `describeTools` | false | Whether a prompt section (`journaled-context`) lists the tools: a line for each tool the model calls, then a `ts` block declaring each tool scripts call, for hosts whose code mode leaves each extension to list its own tools. Off where code mode lists the `memory` namespace and scripts use `api()`, as Pi Durable 1.9 does. |
 
 Token counts are estimates, as pi-ai estimates them.
 
@@ -187,7 +187,7 @@ A fork run can call nothing but these tools. Every other tool call is blocked th
 
 ### Who knows about the tools
 
-The extension adds to the system prompt only a `journaled-context` section listing its tools, unless `describeTools` is false: with `codemodeOnly`, only `jcm_recall`, since the maintenance tools are deferred. The agent learns about recall from that tool's description, and a fork run is told about the maintenance tools in its instruction.
+The extension adds nothing to the system prompt by default: its tools are the code-mode namespace `memory` ("Recall what compaction shortened: the original behind a compressed tool result or a <journal> entry, by its id."), which code mode's section lists in one line, and `api("memory")` shows recall. With `describeTools` it adds a `journaled-context` section listing its tools: with `codemodeOnly`, only `jcm_recall`, since the maintenance tools are deferred. The agent learns about recall from that tool's description, and a fork run is told about the maintenance tools in its instruction.
 
 - **With `codemodeOnly: true`** (needs the codemode extension): no memory tool is offered to the model directly. The four maintenance tools are deferred, so codemode does not list them and the agent does not know they exist. Only `jcm_recall` appears in codemode's tool list. A fork run calls the tools from codemode scripts.
 - **With `codemodeOnly: false`:** all five are ordinary tools the model can call. Expect the agent to call the maintenance tools itself from time to time; in tests one model did so on every turn.
